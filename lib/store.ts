@@ -62,6 +62,8 @@ interface Backend {
   ): Promise<boolean>;
   touch(code: string, beats: Record<string, string>): Promise<void>;
   remove(code: string): Promise<void>;
+  /** Quantos pedidos precisaram ser repetidos, por motivo. Só para diagnóstico. */
+  readonly stumbles?: Record<string, number>;
 }
 
 // ---------------------------------------------------------------- memória
@@ -388,6 +390,8 @@ const R2_TIMEOUT_MS = 8000;
  * as esperas antes de cada nova tentativa.
  */
 const R2_WAITS_MS = [200, 400, 800, 1200];
+/** Respostas do R2 que garantem que o pedido não foi atendido. */
+const NOT_DONE = new Set([411, 429, 503]);
 
 /**
  * Bucket do Cloudflare R2, falado pela API compatível com S3. Cada sala é um
@@ -416,6 +420,7 @@ class R2Backend implements Backend {
   private secret: string;
   /** A marca (ETag) da última versão que esta instância viu de cada sala. */
   private etags = new Map<string, { v: number; etag: string }>();
+  readonly stumbles: Record<string, number> = {};
 
   constructor(
     private base: string,
@@ -459,10 +464,16 @@ class R2Backend implements Backend {
     body?: string,
     headers: Record<string, string> = {},
   ): Promise<Response> {
-    // 429 e 503 são o R2 pedindo calma: o pedido não foi atendido, então
-    // repetir é seguro. Falha de rede e os outros 5xx só se repetem em leitura
-    // e apagamento: numa gravação não dá para saber se ela entrou.
+    // 429 e 503 são o R2 pedindo calma, e 411 é o R2 dizendo que o pedido
+    // chegou sem o tamanho do conteúdo: nos três o pedido não foi atendido,
+    // então repetir é seguro. Falha de rede e os outros 5xx só se repetem em
+    // leitura e apagamento: numa gravação não dá para saber se ela entrou.
     const repeatable = method === "GET" || method === "DELETE";
+    const url = `${this.base}/${key}`;
+    const plain =
+      body === undefined
+        ? headers
+        : { "Content-Type": "application/json", ...headers };
     // Quem espera a resposta é uma tela: melhor dizer "tente de novo" do que
     // segurar o pedido por muito tempo.
     const giveUpAt = Date.now() + R2_TIMEOUT_MS;
@@ -470,17 +481,21 @@ class R2Backend implements Backend {
       const last = attempt >= R2_WAITS_MS.length || Date.now() >= giveUpAt;
       let res: Response;
       try {
-        res = await this.client.fetch(`${this.base}/${key}`, {
+        // A assinatura é feita à parte e o pedido sai com o corpo em texto
+        // simples. Deixar a biblioteca enviar (ela monta um objeto Request)
+        // fazia o corpo virar, de vez em quando no site publicado, um fluxo
+        // sem tamanho conhecido, e o R2 recusa gravação assim (erro 411). O
+        // corpo não entra na assinatura (no R2 ela é "UNSIGNED-PAYLOAD").
+        const signed = await this.client.sign(url, { method, headers: plain });
+        res = await fetch(url, {
           method,
           body,
           cache: "no-store",
           signal: AbortSignal.timeout(R2_TIMEOUT_MS),
-          headers:
-            body === undefined
-              ? headers
-              : { "Content-Type": "application/json", ...headers },
+          headers: signed.headers,
         });
       } catch (err) {
+        this.stumbles.rede = (this.stumbles.rede ?? 0) + 1;
         if (repeatable && !last) {
           await sleep(R2_WAITS_MS[attempt] + Math.random() * 120);
           continue;
@@ -496,8 +511,11 @@ class R2Backend implements Backend {
             "gravar neste bucket.",
         );
       }
-      const busy = res.status === 429 || res.status === 503;
+      const busy = NOT_DONE.has(res.status);
       const again = busy || (repeatable && res.status >= 500);
+      if (again) {
+        this.stumbles[res.status] = (this.stumbles[res.status] ?? 0) + 1;
+      }
       if (!again || last) return res;
       await res.arrayBuffer();
       await sleep(R2_WAITS_MS[attempt] + Math.random() * 120);
@@ -524,9 +542,9 @@ class R2Backend implements Backend {
       return this.noBucket();
     }
     const reason = /<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? "";
-    if (res.status === 429 || res.status === 503) {
+    if (NOT_DONE.has(res.status)) {
       return new StoreBusyError(
-        `O Cloudflare R2 está ocupado (${res.status} ${reason}) ao ${doing}.`,
+        `O Cloudflare R2 não atendeu (${res.status} ${reason}) ao ${doing}.`,
       );
     }
     if (res.status >= 500) {
@@ -1001,6 +1019,17 @@ export type StoreStatus = {
   funcionando: boolean;
   problema?: string;
 };
+
+/**
+ * Pedidos ao armazenamento que esta instância precisou repetir, por motivo
+ * (por exemplo "429=3, 411=1"). Vazio quando não houve nenhum.
+ */
+export function storeStumbles(): string {
+  const stumbles = globalStore.__bingoSalas?.backend.stumbles ?? {};
+  return Object.entries(stumbles)
+    .map(([why, count]) => `${why}=${count}`)
+    .join(", ");
+}
 
 /** Para quem publica o site conferir onde as salas estão sendo guardadas. */
 export async function storeStatus(): Promise<StoreStatus> {

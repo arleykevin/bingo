@@ -1,12 +1,14 @@
 import { RoomError, type Auth } from "./rooms";
-import { StoreUnavailableError } from "./store";
+import { StoreUnavailableError, storeStumbles } from "./store";
 import type { ApiErrorBody } from "./types";
 
 function json(body: unknown, status: number): Response {
-  return Response.json(body, {
-    status,
-    headers: { "Cache-Control": "no-store" },
-  });
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  // Para quem cuida do site: quantos pedidos ao armazenamento esta instância
+  // já teve de repetir. Não aparece em tela nenhuma.
+  const stumbles = storeStumbles();
+  if (stumbles) headers["X-Armazenamento-Repetiu"] = stumbles;
+  return Response.json(body, { status, headers });
 }
 
 /**
