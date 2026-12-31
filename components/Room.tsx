@@ -1,16 +1,10 @@
 "use client";
 
+// A tela de quem joga: digita o nome, recebe a cartela e marca os números.
+
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import {
   ApiError,
   CODE_PATTERN,
@@ -21,125 +15,12 @@ import {
   saveEntry,
   useStored,
 } from "@/lib/client";
-import type { Action, ActionResult, RoomView, Session } from "@/lib/types";
+import type { Session } from "@/lib/types";
 import { Lobby } from "./Lobby";
 import { Match } from "./Match";
+import { BadCode, Notice, cleanCode } from "./Notice";
 import { TopBar } from "./TopBar";
-
-export type Snap = {
-  view: RoomView;
-  /** Relógio deste aparelho quando a resposta chegou. */
-  receivedAt: number;
-};
-
-export type Send = (action: Action) => Promise<ActionResult>;
-
-const POLL_MS = 2000;
-
-function delayFor(view: RoomView): number {
-  const next = view.game?.nextAt;
-  if (!next) return POLL_MS;
-  // Consulta logo depois de cada bola, para todos verem quase juntos.
-  return Math.max(250, Math.min(POLL_MS, next - view.now + 150));
-}
-
-function useRoom(code: string, session: Session) {
-  const [snap, setSnap] = useState<Snap | null>(null);
-  const [fatal, setFatal] = useState<ApiError | null>(null);
-  const [offline, setOffline] = useState(false);
-  const leftRef = useRef<number | null>(null);
-  // Respostas podem chegar fora de ordem: só vale a do pedido mais novo.
-  const order = useRef({ issued: 0, applied: 0 });
-
-  const accept = useCallback((issued: number, view: RoomView) => {
-    if (issued < order.current.applied) return;
-    order.current.applied = issued;
-    setSnap({ view, receivedAt: Date.now() });
-  }, []);
-
-  useEffect(() => {
-    let stopped = false;
-    let running = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let lastBeat = 0;
-    let lastValue: string | null = null;
-
-    const schedule = (ms: number) => {
-      clearTimeout(timer);
-      timer = setTimeout(tick, ms);
-    };
-
-    async function tick() {
-      // Aba escondida ou tela bloqueada: para de consultar até voltar.
-      if (stopped || running || document.hidden) return;
-      running = true;
-      const value = leftRef.current === null ? "" : String(leftRef.current);
-      const beat = Date.now() - lastBeat > 5000 || value !== lastValue;
-      const issued = ++order.current.issued;
-      try {
-        const view = await api.view(code, session, beat ? value : null);
-        if (stopped) return;
-        if (beat) {
-          lastBeat = Date.now();
-          lastValue = value;
-        }
-        accept(issued, view);
-        setOffline(false);
-        schedule(delayFor(view));
-      } catch (err) {
-        if (stopped) return;
-        if (
-          err instanceof ApiError &&
-          (err.status === 401 || err.status === 404)
-        ) {
-          setFatal(err);
-          return;
-        }
-        setOffline(true);
-        schedule(3000);
-      } finally {
-        running = false;
-      }
-    }
-
-    const onVisible = () => {
-      if (!document.hidden) schedule(0);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    void tick();
-
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [code, session, accept]);
-
-  const send: Send = useCallback(
-    async (action) => {
-      const issued = ++order.current.issued;
-      const result = await api.act(code, session, action);
-      if (result.view) accept(issued, result.view);
-      return result;
-    },
-    [code, session, accept],
-  );
-
-  const reportLeft = useCallback((left: number | null) => {
-    leftRef.current = left;
-  }, []);
-
-  return { snap, fatal, offline, send, reportLeft };
-}
-
-function Notice({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <main className="stage stage--narrow">
-      <h1 className="title">{title}</h1>
-      {children}
-    </main>
-  );
-}
+import { errorText, useAwake, useRoom, useScrollTopOn } from "./useRoom";
 
 function JoinForm({ code }: { code: string }) {
   const savedName = useStored(KEYS.name);
@@ -167,9 +48,7 @@ function JoinForm({ code }: { code: string }) {
       setError(
         notFound
           ? "Essa sala não existe mais. Peça um link novo para quem te chamou."
-          : err instanceof Error
-            ? err.message
-            : "Algo deu errado. Tente de novo.",
+          : errorText(err),
       );
     }
   }
@@ -199,7 +78,7 @@ function JoinForm({ code }: { code: string }) {
         </button>
         {missingRoom && (
           <Link className="btn btn--ghost" href="/">
-            Criar uma sala nova
+            Ir para o início
           </Link>
         )}
       </form>
@@ -218,6 +97,8 @@ function Table({
 }) {
   const router = useRouter();
   const { snap, fatal, offline, send, reportLeft } = useRoom(code, session);
+  useAwake();
+  useScrollTopOn(snap?.view);
 
   const leave = useCallback(async () => {
     try {
@@ -238,7 +119,7 @@ function Table({
         <Notice title={ended ? "Essa sala acabou" : "Você saiu desta sala"}>
           <p className="lede">
             {ended
-              ? "As salas somem depois de um tempo paradas ou quando todos saem."
+              ? "As salas somem depois de um tempo paradas ou quando quem comanda fecha."
               : "Quem comanda a sala tirou você da lista, ou esta cartela era de outro aparelho."}
           </p>
           <div className="stack">
@@ -256,7 +137,7 @@ function Table({
               href="/"
               onClick={() => forgetRoom(code)}
             >
-              Criar outra sala
+              Ir para o início
             </Link>
           </div>
         </Notice>
@@ -264,7 +145,8 @@ function Table({
     );
   }
 
-  if (!snap) {
+  const view = snap?.view;
+  if (!snap || !view?.you) {
     return (
       <div className="app">
         <TopBar code={code} />
@@ -277,7 +159,6 @@ function Table({
     );
   }
 
-  const { view } = snap;
   return (
     <div className="app">
       <TopBar code={code} people={view.players.length} />
@@ -287,11 +168,12 @@ function Table({
         </p>
       )}
       {view.phase === "lobby" ? (
-        <Lobby view={view} send={send} onLeave={leave} />
+        <Lobby view={view} you={view.you} onLeave={leave} />
       ) : (
         <Match
           key={view.round}
           snap={snap}
+          you={view.you}
           send={send}
           onLeave={leave}
           reportLeft={reportLeft}
@@ -303,32 +185,45 @@ function Table({
 
 export default function Room() {
   const params = useParams<{ code: string }>();
-  const code = String(params.code ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "");
+  const code = cleanCode(params.code);
   const raw = useStored(KEYS.session(code));
   const session = useMemo(() => parseSession(raw), [raw]);
   const [gone, setGone] = useState(false);
   const markGone = useCallback(() => setGone(true), []);
 
-  if (!CODE_PATTERN.test(code)) {
+  // Saiu da sala: é o que aparece se a pessoa voltar para esta página.
+  if (gone) {
     return (
       <div className="app">
         <TopBar />
-        <Notice title="Esse código de sala não existe">
+        <Notice title="Você saiu da sala">
           <p className="lede">
-            O código tem 4 letras, como KTMP. Confira o link que te mandaram.
+            Sua cartela foi devolvida. Para jogar de novo, entre com o seu nome
+            e pegue outra.
           </p>
-          <Link className="btn btn--primary" href="/">
-            Ir para o início
-          </Link>
+          <div className="stack">
+            {CODE_PATTERN.test(code) && (
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => setGone(false)}
+              >
+                Entrar de novo
+              </button>
+            )}
+            <Link className="btn btn--ghost" href="/">
+              Ir para o início
+            </Link>
+          </div>
         </Notice>
       </div>
     );
   }
 
-  // Ainda não leu o aparelho (ou está saindo): não pisca o formulário de entrada.
-  if (raw === undefined || gone) {
+  if (!CODE_PATTERN.test(code)) return <BadCode />;
+
+  // Ainda não leu o aparelho: não pisca o formulário de entrada.
+  if (raw === undefined) {
     return (
       <div className="app">
         <TopBar code={code} />

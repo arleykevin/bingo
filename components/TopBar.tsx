@@ -4,7 +4,8 @@ import Link from "next/link";
 import { KEYS, useStored, writeStored } from "@/lib/client";
 import { Icon } from "./Icon";
 
-export function TopBar({ code, people }: { code?: string; people?: number }) {
+/** Liga e desliga a voz que canta os números neste aparelho. */
+export function SoundToggle() {
   const sound = useStored(KEYS.sound) === "1";
 
   function toggleSound() {
@@ -22,10 +23,35 @@ export function TopBar({ code, people }: { code?: string; people?: number }) {
   }
 
   return (
+    <button
+      type="button"
+      className="iconbtn"
+      aria-pressed={sound}
+      aria-label="Cantar os números em voz alta"
+      title={sound ? "Voz ligada" : "Voz desligada"}
+      onClick={toggleSound}
+    >
+      <Icon name={sound ? "soundOn" : "soundOff"} />
+    </button>
+  );
+}
+
+export function TopBar({
+  code,
+  people,
+  tag,
+}: {
+  code?: string;
+  people?: number;
+  /** Marca a tela de quem comanda. */
+  tag?: string;
+}) {
+  return (
     <header className="topbar">
       <Link href="/" className="topbar__brand">
         Bingo
       </Link>
+      {tag && <span className="tag topbar__tag">{tag}</span>}
       {code && (
         <p className="topbar__room">
           Sala <strong>{code}</strong>
@@ -37,18 +63,7 @@ export function TopBar({ code, people }: { code?: string; people?: number }) {
           )}
         </p>
       )}
-      {code && (
-        <button
-          type="button"
-          className="iconbtn"
-          aria-pressed={sound}
-          aria-label="Cantar os números em voz alta"
-          title={sound ? "Voz ligada" : "Voz desligada"}
-          onClick={toggleSound}
-        >
-          <Icon name={sound ? "soundOn" : "soundOff"} />
-        </button>
-      )}
+      {code && <SoundToggle />}
     </header>
   );
 }

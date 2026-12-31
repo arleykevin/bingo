@@ -9,6 +9,10 @@ export type Mode = "full" | "line";
 export const MODES: readonly Mode[] = ["full", "line"];
 export const SPEEDS: readonly number[] = [3000, 5000, 8000];
 
+/** Como as bolas saem: sozinhas no ritmo escolhido, ou uma a cada clique de quem comanda. */
+export type DrawMode = "auto" | "manual";
+export const DRAW_MODES: readonly DrawMode[] = ["auto", "manual"];
+
 export type RandomInt = (maxExclusive: number) => number;
 
 export function letterOf(n: number): string {
@@ -72,14 +76,18 @@ export type Clock = {
   pausedAt: number | null;
   /** Preenchido quando alguém bate: congela o sorteio. */
   ballsAtEnd: number | null;
+  /** Sorteio no clique: quantas bolas já foram tiradas. `null` = automático. */
+  manualCount: number | null;
 };
 
 /**
- * O sorteio não usa temporizador: a quantidade de bolas já sorteadas sai do
- * relógio. Assim qualquer servidor responde a mesma coisa no mesmo instante.
+ * O sorteio automático não usa temporizador: a quantidade de bolas já
+ * sorteadas sai do relógio. Assim qualquer servidor responde a mesma coisa no
+ * mesmo instante. No sorteio no clique, a conta é o número de cliques.
  */
 export function drawnCount(clock: Clock, now: number): number {
   if (clock.ballsAtEnd !== null) return clock.ballsAtEnd;
+  if (clock.manualCount !== null) return clock.manualCount;
   const t = clock.pausedAt ?? now;
   if (t < clock.startedAt) return 0;
   const count = Math.floor((t - clock.startedAt) / clock.intervalMs) + 1;
@@ -88,6 +96,8 @@ export function drawnCount(clock: Clock, now: number): number {
 
 export function nextBallAt(clock: Clock, now: number): number | null {
   if (clock.ballsAtEnd !== null || clock.pausedAt !== null) return null;
+  // No clique não existe hora marcada para a próxima bola.
+  if (clock.manualCount !== null) return null;
   if (now < clock.startedAt) return clock.startedAt;
   const count = drawnCount(clock, now);
   if (count >= TOTAL_BALLS) return null;

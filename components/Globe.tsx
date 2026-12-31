@@ -32,6 +32,8 @@ type Sim = {
   pieces: Piece[];
   running: boolean;
   nextAt: number | null;
+  /** Até quando o globo gira forte depois de uma bola tirada no clique. */
+  burstUntil: number;
   theta: number;
   omega: number;
   quiet: number;
@@ -269,6 +271,7 @@ export function Globe({
   drawn,
   running,
   nextAt,
+  burstOnDraw = false,
 }: {
   /** Números que já saíram. */
   drawn: readonly number[];
@@ -276,12 +279,15 @@ export function Globe({
   running: boolean;
   /** Hora da próxima bola no relógio deste aparelho, se houver. */
   nextAt: number | null;
+  /** Sorteio no clique: sem hora marcada, o globo sacode quando a bola sai. */
+  burstOnDraw?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const simRef = useRef<Sim>({
     pieces: [],
     running: false,
     nextAt: null,
+    burstUntil: 0,
     theta: 0.4,
     omega: 0,
     quiet: 0,
@@ -337,9 +343,15 @@ export function Globe({
 
       // Perto da hora da bola o globo acelera; depois dela, acalma.
       let rush = 0;
-      if (sim.running && sim.nextAt !== null) {
-        const left = sim.nextAt - Date.now();
-        if (left < 1200 && left > -900) rush = Math.min(1, 1 - left / 1200);
+      if (sim.running) {
+        const clock = Date.now();
+        if (sim.nextAt !== null) {
+          const left = sim.nextAt - clock;
+          if (left < 1200 && left > -900) rush = Math.min(1, 1 - left / 1200);
+        }
+        if (sim.burstUntil > clock) {
+          rush = Math.max(rush, Math.min(1, (sim.burstUntil - clock) / 500));
+        }
       }
       const energy = sim.running ? 0.5 + rush * 1.1 : 0;
       const targetOmega = sim.running ? 1.15 + rush * 4.2 : 0;
@@ -387,10 +399,14 @@ export function Globe({
     };
   }, []);
 
+  const seen = useRef(drawn.length);
   useEffect(() => {
     const sim = simRef.current;
-    if (syncPieces(sim, drawn)) sim.wake();
-  }, [drawn]);
+    const grew = drawn.length > seen.current;
+    seen.current = drawn.length;
+    if (grew && burstOnDraw) sim.burstUntil = Date.now() + 1000;
+    if (syncPieces(sim, drawn) || grew) sim.wake();
+  }, [drawn, burstOnDraw]);
 
   useEffect(() => {
     const sim = simRef.current;

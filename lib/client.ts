@@ -56,13 +56,15 @@ function post(body: unknown, headers: Record<string, string> = {}): RequestInit 
 type Entry = { code: string; session: Session };
 
 export const api = {
-  create: (name: string) => request<Entry>("/api/rooms", post({ name })),
+  create: () => request<Entry>("/api/rooms", post({})),
   join: (code: string, name: string) =>
     request<Entry>(`/api/rooms/${code}/join`, post({ name })),
-  view: (code: string, session: Session, heartbeat: string | null) =>
+  /** Sem sessão é o telão: recebe a sala só para olhar. */
+  view: (code: string, session: Session | null, heartbeat: string | null) =>
     request<RoomView>(`/api/rooms/${code}`, {
-      headers:
-        heartbeat === null
+      headers: !session
+        ? {}
+        : heartbeat === null
           ? auth(session)
           : { ...auth(session), "x-heartbeat": heartbeat },
     }),
@@ -79,7 +81,10 @@ export const KEYS = {
   name: "bingo:nome",
   sound: "bingo:som",
   last: "bingo:ultima-sala",
+  lastAdmin: "bingo:ultimo-comando",
   session: (code: string) => `bingo:sala:${code}`,
+  /** Guardada à parte: o mesmo aparelho pode comandar e também jogar. */
+  admin: (code: string) => `bingo:comando:${code}`,
   marks: (code: string, round: number) => `bingo:marcas:${code}:${round}`,
 };
 
@@ -147,6 +152,16 @@ export function saveEntry(entry: Entry): void {
 export function forgetRoom(code: string): void {
   writeStored(KEYS.session(code), null);
   if (readStored(KEYS.last) === code) writeStored(KEYS.last, null);
+}
+
+export function saveAdmin(entry: Entry): void {
+  writeStored(KEYS.admin(entry.code), JSON.stringify(entry.session));
+  writeStored(KEYS.lastAdmin, entry.code);
+}
+
+export function forgetAdmin(code: string): void {
+  writeStored(KEYS.admin(code), null);
+  if (readStored(KEYS.lastAdmin) === code) writeStored(KEYS.lastAdmin, null);
 }
 
 export function loadMarks(code: string, round: number): number[] {

@@ -55,9 +55,9 @@ export async function readBody(
   throw new RoomError("bad_request", "Pedido inválido.");
 }
 
-export function readAuth(request: Request): Auth {
-  return {
-    playerId: request.headers.get("x-player-id") ?? "",
-    token: request.headers.get("x-player-token") ?? "",
-  };
+/** Sem identificação o pedido vem do telão, que só olha. */
+export function readAuth(request: Request): Auth | null {
+  const playerId = request.headers.get("x-player-id");
+  if (!playerId) return null;
+  return { playerId, token: request.headers.get("x-player-token") ?? "" };
 }

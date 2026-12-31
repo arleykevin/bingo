@@ -9,10 +9,11 @@ import {
   CODE_PATTERN,
   KEYS,
   api,
-  saveEntry,
+  saveAdmin,
   useStored,
 } from "@/lib/client";
 import { TopBar } from "./TopBar";
+import { errorText } from "./useRoom";
 
 function Wordmark() {
   const [closed, setClosed] = useState<ReadonlySet<string>>(
@@ -54,60 +55,50 @@ function Wordmark() {
 
 export default function Home() {
   const router = useRouter();
-  const savedName = useStored(KEYS.name);
   const lastRoom = useStored(KEYS.last);
-  const nameRef = useRef<HTMLInputElement>(null);
+  const lastAdmin = useStored(KEYS.lastAdmin);
   const codeRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  function readName(): string | null {
-    const name = nameRef.current?.value.trim() ?? "";
-    if (!name) {
-      setError("Digite seu nome para a turma saber quem é você.");
-      nameRef.current?.focus();
-      return null;
+  async function join(event: FormEvent) {
+    event.preventDefault();
+    const code = (codeRef.current?.value ?? "")
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "");
+    if (!CODE_PATTERN.test(code)) {
+      setError("O código da sala tem 4 letras, como KTMP.");
+      codeRef.current?.focus();
+      return;
     }
-    return name;
-  }
-
-  async function enter(kind: "create" | "join", run: () => ReturnType<typeof api.create>) {
-    setBusy(kind);
+    setBusy("join");
     setError(null);
     try {
-      const entry = await run();
-      saveEntry(entry);
-      router.push(`/sala/${entry.code}`);
+      // Só confere se a sala existe; o nome é pedido na tela da sala.
+      await api.view(code, null, null);
+      router.push(`/sala/${code}`);
     } catch (err) {
       setBusy(null);
       const notFound = err instanceof ApiError && err.status === 404;
       setError(
         notFound
           ? "Não achei essa sala. Confira o código com quem te chamou."
-          : err instanceof Error
-            ? err.message
-            : "Algo deu errado. Tente de novo.",
+          : errorText(err),
       );
     }
   }
 
-  function create(event: FormEvent) {
-    event.preventDefault();
-    const name = readName();
-    if (name) void enter("create", () => api.create(name));
-  }
-
-  function join(event: FormEvent) {
-    event.preventDefault();
-    const name = readName();
-    if (!name) return;
-    const code = (codeRef.current?.value ?? "").toUpperCase().replace(/[^A-Z]/g, "");
-    if (!CODE_PATTERN.test(code)) {
-      setError("O código da sala tem 4 letras, como KTMP.");
-      codeRef.current?.focus();
-      return;
+  async function create() {
+    setBusy("create");
+    setError(null);
+    try {
+      const entry = await api.create();
+      saveAdmin(entry);
+      router.push(`/sala/${entry.code}/admin`);
+    } catch (err) {
+      setBusy(null);
+      setError(errorText(err));
     }
-    void enter("join", () => api.join(code, name));
   }
 
   return (
@@ -117,42 +108,31 @@ export default function Home() {
         <h1 className="sr-only">Bingo</h1>
         <Wordmark />
         <p className="lede">
-          Crie uma sala, mande o link para a família e deixe o sorteio correr
-          sozinho. Cada um marca a própria cartela no celular.
+          Uma pessoa comanda o sorteio, o telão mostra as bolas e cada um marca
+          a própria cartela no celular.
         </p>
 
-        {lastRoom && (
-          <Link className="btn btn--ghost" href={`/sala/${lastRoom}`}>
-            Voltar para a sala {lastRoom}
-          </Link>
+        {(lastAdmin || lastRoom) && (
+          <div className="stack">
+            {lastAdmin && (
+              <Link className="btn btn--ghost" href={`/sala/${lastAdmin}/admin`}>
+                Voltar a comandar a sala {lastAdmin}
+              </Link>
+            )}
+            {lastRoom && (
+              <Link className="btn btn--ghost" href={`/sala/${lastRoom}`}>
+                Voltar para a minha cartela na sala {lastRoom}
+              </Link>
+            )}
+          </div>
         )}
 
         <p className="alert" role="alert">
           {error}
         </p>
 
-        <form className="form" onSubmit={create} noValidate>
-          <label className="field">
-            <span className="field__label">Seu nome</span>
-            <input
-              ref={nameRef}
-              key={savedName ?? ""}
-              className="field__input"
-              name="name"
-              defaultValue={savedName ?? ""}
-              maxLength={16}
-              autoComplete="given-name"
-              enterKeyHint="go"
-              placeholder="Como a turma te chama"
-            />
-          </label>
-          <button className="btn btn--primary" disabled={busy !== null}>
-            {busy === "create" ? "Criando a sala…" : "Criar sala"}
-          </button>
-        </form>
-
-        <form className="form form--join" onSubmit={join} noValidate>
-          <h2 className="form__title">Já te mandaram um código?</h2>
+        <form className="form" onSubmit={join} noValidate>
+          <h2 className="form__title">Vai jogar?</h2>
           <div className="form__row">
             <label className="field field--code">
               <span className="field__label">Código da sala</span>
@@ -168,11 +148,27 @@ export default function Home() {
                 placeholder="KTMP"
               />
             </label>
-            <button className="btn btn--paper" disabled={busy !== null}>
+            <button className="btn btn--primary" disabled={busy !== null}>
               {busy === "join" ? "Entrando…" : "Entrar"}
             </button>
           </div>
         </form>
+
+        <section className="form form--join">
+          <h2 className="form__title">Vai comandar o bingo?</h2>
+          <p className="hint hint--flush">
+            Crie a sala, mande o link para a turma e abra o telão na TV. Você
+            tira as bolas e o jogo confere quem bateu.
+          </p>
+          <button
+            type="button"
+            className="btn btn--paper"
+            onClick={() => void create()}
+            disabled={busy !== null}
+          >
+            {busy === "create" ? "Criando a sala…" : "Criar sala"}
+          </button>
+        </section>
       </main>
     </div>
   );

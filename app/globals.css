@@ -123,6 +123,10 @@ a {
   padding: 0.5rem 0;
 }
 
+.topbar__tag {
+  margin-left: 0.125rem;
+}
+
 .topbar__room {
   margin: 0 0 0 auto;
   color: var(--blue-200);
@@ -334,8 +338,17 @@ a {
   --edge: var(--blue-900);
 }
 
-.btn--bingo[aria-disabled="true"] {
+.btn--bingo[aria-disabled="true"],
+.btn--draw[aria-disabled="true"] {
   cursor: default;
+}
+
+/* O botão de quem comanda: cada toque tira uma bola. */
+.btn--draw {
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-height: 4.5rem;
 }
 
 .btn__main {
@@ -657,7 +670,7 @@ button.cell {
 .strip {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
+  gap: var(--strip-gap, 0.625rem);
 }
 
 .globe {
@@ -686,7 +699,7 @@ button.cell {
 @keyframes roll-out {
   from {
     transform: translate(
-        calc(-0.5625 * var(--globe) - 0.5 * var(--now) - 0.625rem),
+        calc(-0.5625 * var(--globe) - 0.5 * var(--now) - var(--strip-gap, 0.625rem)),
         calc(0.15 * var(--globe))
       )
       rotate(-320deg) scale(0.17);
@@ -710,6 +723,12 @@ button.cell {
   box-shadow: inset 0 -4px 0 var(--yellow-deep);
   background: var(--yellow);
   color: var(--ink);
+}
+
+.ball--idle {
+  padding-bottom: 0;
+  box-shadow: inset 0 0 0 3px var(--blue-500);
+  background: var(--blue-700);
 }
 
 .ball--now .ball__letter {
@@ -913,6 +932,12 @@ button.cell {
   font-weight: 700;
 }
 
+.people__more {
+  margin: 0.5rem 0 0;
+  color: var(--blue-200);
+  font-size: 0.9375rem;
+}
+
 .tag {
   flex: none;
   display: inline-flex;
@@ -966,6 +991,80 @@ button.cell {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.625rem;
+}
+
+.plate__actions--below {
+  margin-top: 0.75rem;
+}
+
+/* --------------------------------------------------- prêmio e ganhadores */
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.prize {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0.75rem 1rem 0.875rem;
+  border-radius: var(--r-m);
+  background: var(--blue-800);
+}
+
+.prize__label {
+  color: var(--blue-200);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.prize__text {
+  font: 400 1.375rem/1.15 var(--font-display);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.wins {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wins__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 0.75rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--r-m);
+  background: var(--blue-700);
+}
+
+.wins__round {
+  color: var(--blue-200);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wins__name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wins__prize {
+  grid-column: 2;
+  color: var(--blue-200);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
 .seg {
@@ -1078,6 +1177,420 @@ button.cell {
   pointer-events: none;
 }
 
+/* ----------------------------------------------------------------- telão */
+
+/* Tudo no telão é medido em "u". Em tela deitada, u acompanha a janela e o
+   quadro inteiro (80u por 45u) cabe sempre, da TV da sala ao projetor.
+   Em tela em pé ou pequena, vira uma página comum, de rolar. */
+.tv {
+  --u: min(1rem, 3.4vw);
+  --globe: calc(13 * var(--u));
+  --now: calc(12 * var(--u));
+  --strip-gap: var(--u);
+  display: flex;
+  flex-direction: column;
+  gap: calc(1.5 * var(--u));
+  min-height: 100dvh;
+  padding: calc(1.25 * var(--u)) calc(1.25 * var(--u)) calc(2 * var(--u));
+  font-size: calc(1.3 * var(--u));
+  line-height: 1.3;
+}
+
+.tv__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(0.5 * var(--u)) calc(1.25 * var(--u));
+  min-height: calc(3.5 * var(--u));
+}
+
+.tv__brand {
+  font: 400 calc(2.6 * var(--u)) / 1 var(--font-display);
+  letter-spacing: 0.01em;
+}
+
+.tv__join {
+  display: flex;
+  align-items: center;
+  gap: calc(0.7 * var(--u));
+  margin: 0;
+  color: var(--blue-200);
+  font-size: calc(1.4 * var(--u));
+}
+
+.tv__join strong {
+  color: #fff;
+  font-weight: 700;
+}
+
+.tv__code {
+  padding: calc(0.25 * var(--u)) calc(0.6 * var(--u)) calc(0.3 * var(--u))
+    calc(0.75 * var(--u));
+  border-radius: calc(0.5 * var(--u));
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 calc(1.7 * var(--u)) / 1.1 var(--font-display);
+  letter-spacing: 0.14em;
+}
+
+.tv__round {
+  margin: 0 0 0 auto;
+  color: var(--blue-200);
+  font-variant-numeric: tabular-nums;
+}
+
+.tv .iconbtn {
+  width: max(2.75rem, calc(2.8 * var(--u)));
+  height: max(2.75rem, calc(2.8 * var(--u)));
+}
+
+.tv .iconbtn .icon {
+  width: max(22px, calc(1.4 * var(--u)));
+  height: max(22px, calc(1.4 * var(--u)));
+}
+
+.tv__label {
+  display: flex;
+  align-items: center;
+  gap: calc(0.6 * var(--u));
+  margin: 0 0 calc(0.7 * var(--u));
+  font-size: calc(1.3 * var(--u));
+  font-weight: 700;
+}
+
+.tv .heading__count {
+  min-width: calc(2 * var(--u));
+  height: calc(2 * var(--u));
+  margin-left: 0;
+  font-size: calc(1.05 * var(--u));
+}
+
+/* Antes da rodada: como entrar e quem já chegou. */
+
+.tv__lobby,
+.tv__game {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2.25 * var(--u));
+  min-height: 0;
+}
+
+.tv__invite {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(1.2 * var(--u));
+  text-align: center;
+}
+
+.tv__headline {
+  margin: 0;
+  font: 400 calc(3.4 * var(--u)) / 1.05 var(--font-display);
+  text-wrap: balance;
+}
+
+.tv__how {
+  margin: 0;
+  color: var(--blue-200);
+  font-size: calc(1.7 * var(--u));
+  text-wrap: balance;
+}
+
+.tv__how strong {
+  color: #fff;
+  font-weight: 700;
+}
+
+.tv__tiles {
+  width: min(100%, calc(30 * var(--u)));
+  gap: calc(0.6 * var(--u));
+  padding: calc(0.75 * var(--u)) calc(0.75 * var(--u)) calc(1.05 * var(--u));
+  border-radius: calc(1.4 * var(--u));
+}
+
+.tv__tiles .tile {
+  border-radius: calc(0.6 * var(--u));
+  font-size: calc(5 * var(--u));
+}
+
+.tv__rules {
+  margin: 0;
+  color: var(--blue-200);
+  text-wrap: balance;
+}
+
+.tv__crowd {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tv__empty {
+  margin: 0;
+  color: var(--blue-200);
+  font-size: calc(1.5 * var(--u));
+}
+
+.tv__names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(0.5 * var(--u));
+  margin: 0 0 calc(1.75 * var(--u));
+  padding: 0;
+  list-style: none;
+}
+
+.tv__names li {
+  padding: calc(0.35 * var(--u)) calc(1 * var(--u));
+  border-radius: 99px;
+  background: var(--blue-700);
+  font-size: calc(1.5 * var(--u));
+  font-weight: 600;
+}
+
+.tv__names li[data-offline="true"],
+.tv__names .tv__more {
+  color: var(--blue-200);
+  font-weight: 400;
+}
+
+.tv__names .tv__more {
+  background: none;
+}
+
+/* Na rodada: o sorteio de um lado, o painel e a turma do outro. */
+
+.tv__draw {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(1.1 * var(--u));
+  min-width: 0;
+}
+
+.tv__machine {
+  display: flex;
+  align-items: center;
+  gap: var(--strip-gap);
+}
+
+.tv .ball--now {
+  padding-bottom: calc(0.35 * var(--u));
+  box-shadow: inset 0 calc(-0.35 * var(--u)) 0 var(--yellow-deep);
+}
+
+.tv .ball--idle {
+  padding-bottom: 0;
+  box-shadow: inset 0 0 0 calc(0.25 * var(--u)) var(--blue-500);
+}
+
+.tv .ball--now .icon {
+  width: 42%;
+  height: 42%;
+}
+
+.tv__status {
+  margin: 0;
+  font-size: calc(1.6 * var(--u));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv .strip__past {
+  flex-wrap: nowrap;
+  justify-content: center;
+  gap: calc(0.6 * var(--u));
+  height: calc(3.4 * var(--u));
+  overflow: visible;
+}
+
+.tv .strip__past li[data-step] {
+  --d: calc(3.4 * var(--u));
+  --f: calc(1.5 * var(--u));
+}
+
+.tv .prize {
+  align-self: stretch;
+  gap: calc(0.2 * var(--u));
+  padding: calc(0.9 * var(--u)) calc(1.25 * var(--u)) calc(1.1 * var(--u));
+  border-radius: calc(1 * var(--u));
+  text-align: center;
+}
+
+.tv .prize__label {
+  font-size: calc(1.15 * var(--u));
+}
+
+.tv .prize__text {
+  font-size: calc(2.2 * var(--u));
+}
+
+.tv__bingo {
+  text-align: center;
+}
+
+.tv .result__shout {
+  font-size: calc(6.5 * var(--u));
+}
+
+.tv__winner {
+  margin: calc(0.4 * var(--u)) 0 calc(0.3 * var(--u));
+  font: 400 calc(3 * var(--u)) / 1.1 var(--font-display);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.tv__takes {
+  margin: calc(0.5 * var(--u)) 0 0;
+  color: var(--blue-200);
+  font-size: calc(1.5 * var(--u));
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.tv__card {
+  width: min(100%, calc(20 * var(--u)));
+}
+
+.tv__table {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1.5 * var(--u));
+  min-width: 0;
+  min-height: 0;
+}
+
+.tv__lists {
+  display: grid;
+  gap: calc(2 * var(--u));
+  min-height: 0;
+}
+
+.tv .people,
+.tv .wins {
+  gap: calc(0.3 * var(--u));
+}
+
+.tv .people__row,
+.tv .wins__row {
+  gap: calc(0.5 * var(--u));
+  min-height: calc(2.3 * var(--u));
+  padding: calc(0.2 * var(--u)) calc(0.8 * var(--u));
+  border-radius: calc(0.7 * var(--u));
+}
+
+.tv .people__name,
+.tv .wins__name {
+  font-size: calc(1.2 * var(--u));
+}
+
+.tv .people__state,
+.tv .people__more,
+.tv .wins__round,
+.tv .wins__prize {
+  font-size: calc(1.05 * var(--u));
+}
+
+.tv .people__more {
+  margin-top: calc(0.5 * var(--u));
+}
+
+@media (min-width: 60rem) and (min-aspect-ratio: 4/3) {
+  .tv {
+    --u: min(1.25vw, 2.2222dvh);
+    max-width: calc(80 * var(--u));
+    height: 100dvh;
+    margin: 0 auto;
+    padding: calc(1.5 * var(--u)) calc(2.5 * var(--u)) calc(2 * var(--u));
+    overflow: hidden;
+  }
+
+  .tv__top {
+    flex-wrap: nowrap;
+  }
+
+  .tv__lobby {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: center;
+    gap: calc(4 * var(--u));
+  }
+
+  .tv__crowd {
+    align-self: stretch;
+    padding-top: calc(2 * var(--u));
+    overflow: hidden;
+  }
+
+  .tv__game {
+    flex: 1;
+    display: grid;
+    grid-template-columns: calc(27 * var(--u)) minmax(0, 1fr);
+    gap: calc(2.5 * var(--u));
+  }
+
+  .tv__draw .prize {
+    margin-top: auto;
+  }
+
+  .tv .result__shout {
+    font-size: calc(5.5 * var(--u));
+  }
+
+  .tv__card {
+    width: calc(16 * var(--u));
+  }
+
+  /* O painel deitado: uma letra por linha, quinze números em cada. */
+  .board--wide {
+    grid-template-columns: minmax(0, 1fr);
+    gap: calc(0.35 * var(--u));
+    padding: calc(0.8 * var(--u));
+    border-radius: calc(1.1 * var(--u));
+  }
+
+  .board--wide .board__col {
+    grid-template-columns: calc(3 * var(--u)) repeat(15, minmax(0, 1fr));
+    align-items: center;
+    gap: calc(0.35 * var(--u));
+  }
+
+  .board--wide .board__letter {
+    padding: 0;
+    font-size: calc(2 * var(--u));
+    line-height: 1;
+  }
+
+  .board--wide .board__num {
+    height: calc(2.6 * var(--u));
+    border-radius: calc(0.45 * var(--u));
+    font-size: calc(1.45 * var(--u));
+  }
+
+  .tv__lists {
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .tv__lists[data-history="true"] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+
+  /* Os mais perto de bater descem pela primeira coluna e seguem na próxima. */
+  .tv .people {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto);
+    grid-auto-flow: column;
+    column-gap: calc(0.6 * var(--u));
+  }
+
+  .tv__lists[data-history="true"] .people {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* ------------------------------------------------------------ tela larga */
 
 @media (min-width: 60rem) {
@@ -1119,6 +1632,7 @@ button.cell {
   }
 
   .dock--match .dock__row > .btn--bingo,
+  .dock--match .dock__row > .btn--draw,
   .dock--match .dock__row > .btn--big,
   .dock--match .dock__row > .dock__wait {
     flex: 0 1 26rem;

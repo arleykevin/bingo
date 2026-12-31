@@ -1,6 +1,6 @@
 // Jogadores de mentira para testar o bingo.
 //
-//   node scripts/bots.mjs teste [url]            cria uma sala, joga uma rodada e confere as regras
+//   node scripts/bots.mjs teste [url]            cria uma sala, joga e confere as regras
 //   node scripts/bots.mjs entrar CODIGO [n] [url] coloca n robôs em uma sala que já existe
 //
 // url padrão: http://localhost:3000
@@ -28,9 +28,10 @@ function api(base) {
     return { status: res.status, data: await res.json() };
   }
   return {
-    create: (name) => call("/api/rooms", { method: "POST", body: { name } }),
+    create: () => call("/api/rooms", { method: "POST", body: {} }),
     join: (code, name) =>
       call(`/api/rooms/${code}/join`, { method: "POST", body: { name } }),
+    // Sem sessão é o telão: só olha.
     view: (code, session, heartbeat) =>
       call(`/api/rooms/${code}`, { session, heartbeat }),
     act: (code, session, action) =>
@@ -101,73 +102,157 @@ async function entrar() {
 
 async function teste() {
   const client = api(rest[0] ?? "http://localhost:3000");
+  const settings = (patch) => ({
+    type: "settings",
+    mode: "full",
+    draw: "manual",
+    intervalMs: 5000,
+    prize: "",
+    ...patch,
+  });
 
-  let res = await client.create("   ");
-  assert.equal(res.status, 400, "nome vazio é recusado");
-
-  res = await client.create("Ana");
+  // ---- quem cria a sala comanda: sem nome e sem cartela
+  let res = await client.create();
   assert.equal(res.status, 200);
   const code = res.data.code;
-  const host = res.data.session;
+  const admin = res.data.session;
   assert.match(code, /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
   console.log(`sala ${code} criada`);
 
+  res = await client.view(code, admin);
+  assert.equal(res.status, 200);
+  let view = res.data;
+  assert.equal(view.role, "admin");
+  assert.equal(view.you, null, "quem comanda não tem cartela");
+  assert.equal(view.phase, "lobby");
+  assert.equal(view.draw, "manual", "sala nova começa no clique");
+  assert.deepEqual(view.players, [], "quem comanda não entra na lista de jogadores");
+  assert.deepEqual(view.history, []);
+
+  res = await client.act(code, admin, { type: "start" });
+  assert.equal(res.status, 409, "não começa sem jogadores");
+  assert.equal(res.data.code, "empty");
+
+  // ---- entrar: todo jogador precisa de nome
   res = await client.join("ZZZZ", "Bia");
   assert.equal(res.status, 404, "sala inexistente");
   res = await client.join("12", "Bia");
   assert.equal(res.status, 404, "código inválido");
+  res = await client.join(code, "   ");
+  assert.equal(res.status, 400, "nome vazio é recusado");
+  assert.equal(res.data.code, "name_required");
 
   // Entradas simultâneas não podem se sobrescrever.
   const joins = await Promise.all(
-    ["Bia", "Caio", "Ana", "Duda", "Edu"].map((n) => client.join(code, n)),
+    ["Ana", "Bia", "Caio", "Ana", "Duda", "Edu"].map((n) => client.join(code, n)),
   );
   joins.forEach((j) => assert.equal(j.status, 200));
   const guests = joins.map((j) => j.data.session);
-  assert.equal(guests[2].name, "Ana 2", "nome repetido ganha número");
+  assert.deepEqual(
+    guests.map((g) => g.name).filter((n) => n.startsWith("Ana")).sort(),
+    ["Ana", "Ana 2"],
+    "nome repetido ganha número",
+  );
 
-  res = await client.view(code, { playerId: host.playerId, token: "errado" });
+  res = await client.view(code, { playerId: guests[0].playerId, token: "errado" });
   assert.equal(res.status, 401, "token errado");
-
-  res = await client.view(code, host, "");
-  assert.equal(res.status, 200);
-  let view = res.data;
-  assert.equal(view.phase, "lobby");
-  assert.equal(view.players.length, 6, "todos os que entraram juntos estão na sala");
-  assert.equal(view.you.host, true);
-  assert.equal(view.game, null);
-  assert.ok(!JSON.stringify(view).includes(guests[0].token), "tokens não vazam");
+  res = await client.view(code, { playerId: admin.playerId, token: "errado" });
+  assert.equal(res.status, 401, "token errado no comando");
 
   const cards = new Set();
-  for (const s of [host, ...guests]) {
+  for (const s of guests) {
     const v = (await client.view(code, s, "")).data;
+    assert.equal(v.role, "player");
     assert.equal(v.you.card.length, 25);
+    assert.equal(v.players.length, 6, "todos os que entraram juntos estão na sala");
     cards.add(v.you.card.join(","));
   }
   assert.equal(cards.size, 6, "cartelas diferentes");
 
-  res = await client.act(code, guests[0], { type: "start" });
-  assert.equal(res.status, 403, "só o anfitrião começa");
+  // ---- telão: sem nome nem senha, só olha
+  res = await client.view(code);
+  assert.equal(res.status, 200);
+  assert.equal(res.data.role, "display");
+  assert.equal(res.data.you, null);
+  assert.equal(res.data.players.length, 6);
+  for (const secret of [admin.token, ...guests.map((g) => g.token)]) {
+    assert.ok(!JSON.stringify(res.data).includes(secret), "tokens não vazam no telão");
+  }
+  res = await client.act(code, null, { type: "start" });
+  assert.equal(res.status, 401, "o telão não comanda");
+
+  // ---- cada tela só faz o que é dela
+  for (const type of ["start", "draw", "pause", "resume", "restart", "close"]) {
+    res = await client.act(code, guests[0], { type });
+    assert.equal(res.status, 403, `jogador não pode: ${type}`);
+  }
+  res = await client.act(code, guests[0], settings({}));
+  assert.equal(res.status, 403, "jogador não muda as regras");
+  res = await client.act(code, guests[0], { type: "kick", targetId: guests[1].playerId });
+  assert.equal(res.status, 403, "jogador não tira ninguém");
+  res = await client.act(code, admin, { type: "bingo" });
+  assert.equal(res.status, 403, "quem comanda não bate");
+  res = await client.act(code, admin, { type: "leave" });
+  assert.equal(res.status, 403, "quem comanda fecha a sala, não sai dela");
   res = await client.act(code, guests[0], { type: "bingo" });
   assert.equal(res.status, 409, "não dá para bater antes de começar");
-  res = await client.act(code, host, { type: "settings", mode: "line", intervalMs: 1 });
+
+  // ---- regras da rodada
+  res = await client.act(code, admin, settings({ intervalMs: 1 }));
   assert.equal(res.status, 400, "ritmo inválido");
-  res = await client.act(code, host, { type: "settings", mode: "line", intervalMs: 3000 });
+  res = await client.act(code, admin, settings({ draw: "magia" }));
+  assert.equal(res.status, 400, "tipo de sorteio inválido");
+  res = await client.act(
+    code,
+    admin,
+    settings({ mode: "line", prize: `  Cesta   de café  ${"x".repeat(80)}` }),
+  );
   assert.equal(res.status, 200);
   assert.equal(res.data.view.mode, "line");
+  assert.equal(res.data.view.prize.length, 60, "prêmio é cortado em 60 letras");
+  assert.ok(res.data.view.prize.startsWith("Cesta de café x"), "espaços sobrando somem");
+  res = await client.act(code, admin, settings({ mode: "line", prize: "Cesta de café" }));
+  assert.equal(res.data.view.prize, "Cesta de café");
 
-  res = await client.act(code, host, { type: "kick", targetId: guests[4].playerId });
+  res = await client.act(code, admin, { type: "kick", targetId: guests[5].playerId });
   assert.equal(res.status, 200);
   assert.equal(res.data.view.players.length, 5);
-  res = await client.view(code, guests[4]);
+  res = await client.view(code, guests[5]);
   assert.equal(res.status, 401, "quem foi removido perde o acesso");
   guests.pop();
 
-  res = await client.act(code, host, { type: "start" });
+  // ---- rodada 1: sorteio no clique
+  res = await client.act(code, admin, { type: "start" });
   assert.equal(res.status, 200);
-  assert.equal(res.data.view.phase, "countdown");
-  assert.deepEqual(res.data.view.game.drawn, [], "nada sorteado na contagem");
-  res = await client.act(code, host, { type: "start" });
+  view = res.data.view;
+  assert.equal(view.phase, "playing", "no clique não tem contagem");
+  assert.equal(view.game.manual, true);
+  assert.equal(view.game.nextAt, null, "no clique não tem hora marcada");
+  assert.deepEqual(view.game.drawn, [], "nada sai antes do primeiro clique");
+  res = await client.act(code, admin, { type: "start" });
   assert.equal(res.status, 409, "não começa duas vezes");
+  res = await client.act(code, admin, settings({}));
+  assert.equal(res.status, 409, "regras travam com a rodada em andamento");
+
+  await sleep(2500);
+  view = (await client.view(code)).data;
+  assert.deepEqual(view.game.drawn, [], "sem clique, nenhuma bola sai sozinha");
+
+  res = await client.act(code, admin, { type: "draw" });
+  assert.equal(res.data.view.game.drawn.length, 1, "um clique, uma bola");
+  res = await client.act(code, admin, { type: "draw" });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.view.game.drawn.length, 1, "toque duplo não tira duas bolas");
+  await sleep(750);
+  const both = await Promise.all([
+    client.act(code, admin, { type: "draw" }),
+    client.act(code, admin, { type: "draw" }),
+  ]);
+  both.forEach((b) => assert.equal(b.status, 200));
+  view = (await client.view(code, admin)).data;
+  assert.equal(view.game.drawn.length, 2, "dois cliques juntos tiram uma bola só");
+  res = await client.act(code, admin, { type: "pause" });
+  assert.equal(res.data.view.phase, "playing", "no clique não existe pausa");
 
   const late = (await client.join(code, "Atrasado")).data.session;
   view = (await client.view(code, late, "")).data;
@@ -177,94 +262,126 @@ async function teste() {
 
   res = await client.act(code, guests[0], { type: "bingo" });
   assert.equal(res.status, 200);
-  assert.deepEqual(res.data.bingo, { ok: false, missing: 4 }, "batida falsa é recusada");
+  assert.equal(res.data.bingo.ok, false, "batida falsa é recusada");
+  assert.ok(res.data.bingo.missing >= 2, "ainda faltam números");
 
-  // Pausa: o sorteio congela e volta de onde parou.
-  await sleep(5600);
-  res = await client.act(code, host, { type: "pause" });
-  assert.equal(res.data.view.phase, "paused");
-  const frozen = res.data.view.game.drawn.length;
-  assert.ok(frozen >= 1, "já saiu bola");
-  await sleep(3500);
-  view = (await client.view(code, host, "")).data;
-  assert.equal(view.game.drawn.length, frozen, "pausado não sorteia");
-  assert.equal(view.game.nextAt, null);
-  res = await client.act(code, host, { type: "resume" });
-  assert.equal(res.data.view.phase, "playing");
-  assert.equal(res.data.view.game.drawn.length, frozen);
-  console.log(`pausa ok com ${frozen} bola(s)`);
-
-  // Todos jogam até alguém bater. Todos enxergam a mesma sequência.
-  const players = [host, ...guests];
+  // Quem comanda vai tirando bola; todos enxergam a mesma sequência.
   let winner = null;
-  let last = 0;
   while (!winner) {
-    const views = await Promise.all(players.map((s) => client.view(code, s)));
-    const drawnLists = views.map((v) => v.data.game.drawn);
-    const longest = drawnLists.reduce((a, b) => (a.length >= b.length ? a : b));
-    for (const list of drawnLists) {
+    await sleep(720);
+    res = await client.act(code, admin, { type: "draw" });
+    assert.equal(res.status, 200);
+    const views = await Promise.all([
+      ...guests.map((s) => client.view(code, s)),
+      client.view(code),
+    ]);
+    const lists = views.map((v) => v.data.game.drawn);
+    const longest = lists.reduce((a, b) => (a.length >= b.length ? a : b));
+    for (const list of lists) {
       assert.deepEqual(list, longest.slice(0, list.length), "mesma sequência para todos");
     }
     assert.equal(new Set(longest).size, longest.length, "bola não repete");
-    if (longest.length !== last) {
-      last = longest.length;
-      process.stdout.write(`\rbolas: ${last}  `);
-    }
+    process.stdout.write(`\rbolas: ${longest.length}  `);
+
     const ready = [];
-    for (let i = 0; i < players.length; i++) {
+    for (let i = 0; i < guests.length; i++) {
       const v = views[i].data;
       const left = leftOn(v.you.card, new Set(v.game.drawn), "line");
-      await client.view(code, players[i], left);
-      if (left === 0) ready.push(players[i]);
+      await client.view(code, guests[i], left);
+      if (left === 0) ready.push(guests[i]);
     }
-    if (ready.length > 0) {
-      // Todos os que completaram apertam ao mesmo tempo: só um pode ganhar.
-      const claims = await Promise.all(
-        ready.map((s) => client.act(code, s, { type: "bingo" })),
-      );
-      const wins = claims.filter((c) => c.status === 200 && c.data.bingo?.ok);
-      assert.equal(wins.length, 1, "exatamente um vencedor");
-      claims
-        .filter((c) => !(c.status === 200 && c.data.bingo?.ok))
-        .forEach((c) => assert.equal(c.status, 409, "os outros chegam tarde"));
-      winner = wins[0].data.view.game.winner;
-      break;
-    }
-    await sleep(700);
+    if (ready.length === 0) continue;
+    // Todos os que completaram apertam ao mesmo tempo: só um pode ganhar.
+    const claims = await Promise.all(
+      ready.map((s) => client.act(code, s, { type: "bingo" })),
+    );
+    const wins = claims.filter((c) => c.status === 200 && c.data.bingo?.ok);
+    assert.equal(wins.length, 1, "exatamente um vencedor");
+    claims
+      .filter((c) => !(c.status === 200 && c.data.bingo?.ok))
+      .forEach((c) => assert.equal(c.status, 409, "os outros chegam tarde"));
+    winner = wins[0].data.view.game.winner;
   }
   console.log(`\n${winner.name} bateu com ${winner.balls} bolas`);
 
-  view = (await client.view(code, guests[1], "")).data;
+  view = (await client.view(code)).data;
   assert.equal(view.phase, "finished");
-  assert.equal(view.game.winner.id, winner.id);
+  assert.equal(view.game.winner.id, winner.id, "o telão mostra quem bateu");
   assert.equal(view.game.drawn.length, winner.balls);
-  const drawn = new Set(view.game.drawn);
-  assert.equal(leftOn(winner.card, drawn, "line"), 0, "a cartela vencedora confere");
-  await sleep(3500);
-  view = (await client.view(code, guests[1], "")).data;
-  assert.equal(view.game.drawn.length, winner.balls, "sorteio parou quando bateu");
+  assert.equal(leftOn(winner.card, new Set(view.game.drawn), "line"), 0, "a cartela vencedora confere");
   assert.equal(view.players.find((p) => p.id === winner.id).left, 0);
+  assert.deepEqual(
+    view.history,
+    [{ round: 1, name: winner.name, balls: winner.balls, mode: "line", prize: "Cesta de café" }],
+    "o ganhador entra na lista com o prêmio da rodada",
+  );
+  res = await client.act(code, admin, { type: "draw" });
+  assert.equal(res.status, 409, "depois da batida não sai mais bola");
 
-  res = await client.act(code, guests[0], { type: "restart" });
-  assert.equal(res.status, 403);
-  res = await client.act(code, host, { type: "restart" });
+  res = await client.act(code, admin, { type: "restart" });
   assert.equal(res.status, 200);
   assert.equal(res.data.view.phase, "lobby");
   assert.equal(res.data.view.round, 2);
   view = (await client.view(code, late, "")).data;
   assert.equal(view.phase, "lobby");
   assert.equal(view.you.playing, false, "sem rodada, ninguém está jogando");
+  assert.equal(view.history.length, 1, "os ganhadores continuam na lista");
 
-  // Anfitrião sai: a sala passa para o próximo.
-  res = await client.act(code, host, { type: "leave" });
+  // ---- rodada 2: sorteio automático
+  res = await client.act(
+    code,
+    admin,
+    settings({ mode: "full", draw: "auto", intervalMs: 3000, prize: "" }),
+  );
   assert.equal(res.status, 200);
-  view = (await client.view(code, guests[0], "")).data;
-  assert.equal(view.you.host, true, "o próximo assume a sala");
-  assert.equal(view.players.length, 5);
+  res = await client.act(code, admin, { type: "start" });
+  assert.equal(res.data.view.phase, "countdown");
+  assert.equal(res.data.view.game.manual, false);
+  assert.deepEqual(res.data.view.game.drawn, [], "nada sorteado na contagem");
+  res = await client.act(code, admin, { type: "draw" });
+  assert.equal(res.status, 409, "no automático não tem clique");
+  view = (await client.view(code, late, "")).data;
+  assert.equal(view.you.playing, true, "na rodada nova o atrasado joga");
 
-  for (const s of [...guests, late]) await client.act(code, s, { type: "leave" });
+  // Pausa: o sorteio congela e volta de onde parou.
+  await sleep(5600);
+  res = await client.act(code, admin, { type: "pause" });
+  assert.equal(res.data.view.phase, "paused");
+  const frozen = res.data.view.game.drawn.length;
+  assert.ok(frozen >= 1, "já saiu bola sozinha");
+  await sleep(3500);
+  view = (await client.view(code)).data;
+  assert.equal(view.game.drawn.length, frozen, "pausado não sorteia");
+  assert.equal(view.game.nextAt, null);
+  res = await client.act(code, admin, { type: "resume" });
+  assert.equal(res.data.view.phase, "playing");
+  assert.equal(res.data.view.game.drawn.length, frozen);
+  await sleep(3400);
+  view = (await client.view(code)).data;
+  assert.ok(view.game.drawn.length > frozen, "depois de continuar as bolas voltam a sair");
+  console.log(`automático e pausa ok (${view.game.drawn.length} bolas)`);
+
+  // Encerrar no meio: volta para a sala sem ganhador.
+  res = await client.act(code, admin, { type: "restart" });
+  assert.equal(res.data.view.phase, "lobby");
+  assert.equal(res.data.view.round, 3);
+  assert.equal(res.data.view.history.length, 1, "rodada encerrada não tem ganhador");
+
+  // ---- sair e fechar
+  for (const s of [...guests, late]) {
+    res = await client.act(code, s, { type: "leave" });
+    assert.equal(res.status, 200);
+  }
   res = await client.view(code, guests[0]);
-  assert.equal(res.status, 404, "sala vazia é apagada");
+  assert.equal(res.status, 401, "quem saiu perde a cartela");
+  res = await client.view(code, admin);
+  assert.equal(res.status, 200, "a sala continua aberta para quem comanda");
+  assert.equal(res.data.players.length, 0);
+
+  res = await client.act(code, admin, { type: "close" });
+  assert.equal(res.status, 200);
+  res = await client.view(code);
+  assert.equal(res.status, 404, "sala fechada some");
 
   console.log("teste: OK");
 }

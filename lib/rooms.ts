@@ -1,5 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import {
+  DRAW_MODES,
   MODES,
   SPEEDS,
   TOTAL_BALLS,
@@ -9,6 +10,7 @@ import {
   nextBallAt,
   shuffle,
   type Clock,
+  type DrawMode,
   type Mode,
 } from "./bingo";
 import { getStore } from "./store";
@@ -18,6 +20,7 @@ import type {
   Phase,
   RoomView,
   Session,
+  WinRecord,
   WinnerView,
 } from "./types";
 
@@ -36,17 +39,23 @@ type Game = Clock & {
   sequence: number[];
   participants: string[];
   winner: WinnerView | null;
+  /** Hora do último clique em "Sortear", para ignorar toque duplo. */
+  lastDrawAt: number;
 };
 
 type Room = {
   code: string;
-  hostId: string;
+  /** Quem comanda a sala. Não tem cartela. */
+  admin: { id: string; token: string };
   createdAt: number;
   mode: Mode;
+  draw: DrawMode;
   intervalMs: number;
+  prize: string;
   round: number;
   players: Player[];
   game: Game | null;
+  history: WinRecord[];
 };
 
 type Presence = { at: number; left: number | null };
@@ -57,6 +66,12 @@ type Loaded = {
 };
 
 export type Auth = { playerId: string; token: string };
+
+/** De qual das três telas vem o pedido. */
+type Who =
+  | { role: "admin" }
+  | { role: "player"; player: Player }
+  | { role: "display" };
 
 export class RoomError extends Error {
   code: string;
@@ -70,9 +85,11 @@ export class RoomError extends Error {
 
 const MAX_PLAYERS = 60;
 const NAME_MAX = 16;
+const PRIZE_MAX = 60;
+const HISTORY_MAX = 30;
 const ONLINE_MS = 15_000;
-const HOST_AWAY_MS = 45_000;
 const COUNTDOWN_MS = 5_000;
+const MIN_DRAW_GAP_MS = 700;
 // Só consoantes: o código nunca forma uma palavra sem querer.
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
 const CODE_LENGTH = 4;
@@ -92,13 +109,17 @@ export function normalizeCode(input: unknown): string {
   return code;
 }
 
-function cleanName(input: unknown): string {
-  const name = String(input ?? "")
+function cleanText(input: unknown, max: number): string {
+  return String(input ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, NAME_MAX)
+    .slice(0, max)
     .trim();
+}
+
+function cleanName(input: unknown): string {
+  const name = cleanText(input, NAME_MAX);
   if (!name) throw new RoomError("name_required", "Digite seu nome para entrar.");
   return name;
 }
@@ -106,17 +127,32 @@ function cleanName(input: unknown): string {
 export function parseAction(body: Record<string, unknown>): Action {
   switch (body.type) {
     case "start":
+    case "draw":
     case "pause":
     case "resume":
     case "bingo":
     case "restart":
     case "leave":
+    case "close":
       return { type: body.type };
     case "settings": {
       const mode = body.mode as Mode;
+      const draw = body.draw as DrawMode;
       const intervalMs = Number(body.intervalMs);
-      if (!MODES.includes(mode) || !SPEEDS.includes(intervalMs)) break;
-      return { type: "settings", mode, intervalMs };
+      if (
+        !MODES.includes(mode) ||
+        !DRAW_MODES.includes(draw) ||
+        !SPEEDS.includes(intervalMs)
+      ) {
+        break;
+      }
+      return {
+        type: "settings",
+        mode,
+        draw,
+        intervalMs,
+        prize: cleanText(body.prize, PRIZE_MAX),
+      };
     }
     case "kick":
       if (typeof body.targetId !== "string") break;
@@ -135,6 +171,9 @@ function randomCode(): string {
   return code;
 }
 
+const newId = () => randomBytes(9).toString("base64url");
+const newToken = () => randomBytes(24).toString("base64url");
+
 function freshCard(taken: Player[]): number[] {
   const used = new Set(taken.map((p) => p.card.join(",")));
   for (;;) {
@@ -150,26 +189,31 @@ function newPlayer(name: string, others: Player[], now: number): Player {
     unique = `${name.slice(0, NAME_MAX - 2).trim()} ${n}`;
   }
   return {
-    id: randomBytes(9).toString("base64url"),
-    token: randomBytes(24).toString("base64url"),
+    id: newId(),
+    token: newToken(),
     name: unique,
     card: freshCard(others),
     joinedAt: now,
   };
 }
 
-function authenticate(room: Room, auth: Auth): Player {
-  const player = room.players.find((p) => p.id === auth.playerId);
-  const given = Buffer.from(auth.token);
-  const expected = Buffer.from(player?.token ?? "");
-  const ok =
-    player !== undefined &&
-    given.length === expected.length &&
-    timingSafeEqual(given, expected);
-  if (!ok) {
-    throw new RoomError("unauthorized", "Você não está mais nesta sala.", 401);
+function sameToken(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function authenticate(room: Room, auth: Auth | null): Who {
+  if (auth) {
+    if (auth.playerId === room.admin.id) {
+      if (sameToken(auth.token, room.admin.token)) return { role: "admin" };
+    } else {
+      const player = room.players.find((p) => p.id === auth.playerId);
+      const ok = sameToken(auth.token, player?.token ?? "");
+      if (player && ok) return { role: "player", player };
+    }
   }
-  return player;
+  throw new RoomError("unauthorized", "Você não está mais nesta sala.", 401);
 }
 
 function phaseOf(room: Room, now: number): Phase {
@@ -202,16 +246,15 @@ function parseHeartbeat(value: string): number | null {
 async function load(code: string): Promise<Loaded | null> {
   const stored = await getStore().read(code);
   if (!stored) return null;
+  const room = JSON.parse(stored.data) as Partial<Room>;
+  // Sala gravada por uma versão antiga do jogo: trata como se não existisse.
+  if (!room.admin || !Array.isArray(room.history)) return null;
   const presence: Record<string, Presence> = {};
   for (const [id, value] of Object.entries(stored.presence)) {
     const parsed = parsePresence(value);
     if (parsed) presence[id] = parsed;
   }
-  return {
-    room: JSON.parse(stored.data) as Room,
-    version: stored.version,
-    presence,
-  };
+  return { room: room as Room, version: stored.version, presence };
 }
 
 type Change = { save?: boolean; drop?: string[]; remove?: boolean };
@@ -254,40 +297,26 @@ function isOnline(loaded: Loaded, playerId: string, now: number): boolean {
   return seen !== undefined && now - seen.at < ONLINE_MS;
 }
 
-/** Se quem criou a sala sumiu, quem está presente assume para a sala não travar. */
-function canTakeOver(loaded: Loaded, playerId: string, now: number): boolean {
-  const { room } = loaded;
-  if (room.hostId === playerId) return false;
-  const phase = phaseOf(room, now);
-  if (phase !== "lobby" && phase !== "finished") return false;
-  if (!isOnline(loaded, playerId, now)) return false;
-  const host = room.players.find((p) => p.id === room.hostId);
-  if (!host) return true;
-  const lastSeen = loaded.presence[host.id]?.at ?? host.joinedAt;
-  return now - lastSeen > HOST_AWAY_MS;
-}
-
-function buildView(loaded: Loaded, playerId: string, now: number): RoomView {
+function buildView(loaded: Loaded, who: Who, now: number): RoomView {
   const { room } = loaded;
   const game = room.game;
-  const me = room.players.find((p) => p.id === playerId);
-  if (!me) {
-    throw new RoomError("unauthorized", "Você não está mais nesta sala.", 401);
-  }
+  const me = who.role === "player" ? who.player : null;
   const participants = new Set(game?.participants ?? []);
   const count = game ? drawnCount(game, now) : 0;
 
   return {
     code: room.code,
+    role: who.role,
     phase: phaseOf(room, now),
     round: room.round,
     mode: room.mode,
+    draw: room.draw,
     intervalMs: room.intervalMs,
+    prize: room.prize,
     now,
-    you: {
+    you: me && {
       id: me.id,
       name: me.name,
-      host: room.hostId === me.id,
       playing: participants.has(me.id),
       card: me.card,
     },
@@ -301,8 +330,7 @@ function buildView(loaded: Loaded, playerId: string, now: number): RoomView {
       return {
         id: p.id,
         name: p.name,
-        host: room.hostId === p.id,
-        online: p.id === me.id || isOnline(loaded, p.id, now),
+        online: p.id === me?.id || isOnline(loaded, p.id, now),
         playing,
         left,
       };
@@ -311,37 +339,39 @@ function buildView(loaded: Loaded, playerId: string, now: number): RoomView {
       startedAt: game.startedAt,
       drawn: game.sequence.slice(0, count),
       nextAt: nextBallAt(game, now),
+      manual: game.manualCount !== null,
       exhausted: count >= TOTAL_BALLS && !game.winner,
       winner: game.winner,
     },
+    history: room.history,
   };
 }
 
 // --------------------------------------------------------------- operações
 
-export async function createRoom(
-  nameInput: unknown,
-): Promise<{ code: string; session: Session }> {
-  const name = cleanName(nameInput);
+/** Cria a sala. Quem cria comanda: não joga e não precisa de nome. */
+export async function createRoom(): Promise<{ code: string; session: Session }> {
   const store = getStore();
   const now = Date.now();
   for (let attempt = 0; attempt < 10; attempt++) {
     const code = randomCode();
-    const host = newPlayer(name, [], now);
     const room: Room = {
       code,
-      hostId: host.id,
+      admin: { id: newId(), token: newToken() },
       createdAt: now,
       mode: "full",
+      draw: "manual",
       intervalMs: 5000,
+      prize: "",
       round: 1,
-      players: [host],
+      players: [],
       game: null,
+      history: [],
     };
     if (await store.create(code, JSON.stringify(room))) {
       return {
         code,
-        session: { playerId: host.id, token: host.token, name: host.name },
+        session: { playerId: room.admin.id, token: room.admin.token, name: "" },
       };
     }
   }
@@ -372,52 +402,44 @@ export async function joinRoom(
 }
 
 /**
- * Consulta periódica de cada celular. `heartbeat` é o "faltam N" do jogador
- * (ou vazio): quando vem, registra que ele está online.
+ * Consulta periódica de cada tela. Sem identificação é o telão, que só olha.
+ * `heartbeat` é o "faltam N" do jogador (ou vazio): quando vem, registra que
+ * ele está online.
  */
 export async function getView(
   codeInput: unknown,
-  auth: Auth,
+  auth: Auth | null,
   heartbeat: string | null,
 ): Promise<RoomView> {
   const code = normalizeCode(codeInput);
-  let loaded = await load(code);
+  const loaded = await load(code);
   if (!loaded) throw new RoomError("not_found", "Sala não encontrada.", 404);
-  const me = authenticate(loaded.room, auth);
   const now = Date.now();
+  if (!auth) return buildView(loaded, { role: "display" }, now);
 
-  if (heartbeat !== null) {
+  const who = authenticate(loaded.room, auth);
+  if (who.role === "player" && heartbeat !== null) {
     const left = parseHeartbeat(heartbeat);
-    await getStore().touch(code, me.id, `${now}|${left ?? "-"}`);
-    loaded.presence[me.id] = { at: now, left };
+    await getStore().touch(code, who.player.id, `${now}|${left ?? "-"}`);
+    loaded.presence[who.player.id] = { at: now, left };
   }
-
-  if (canTakeOver(loaded, me.id, now)) {
-    const fresh = await mutate(code, (current, t) => {
-      authenticate(current.room, auth);
-      if (!canTakeOver(current, me.id, t)) return { save: false };
-      current.room.hostId = me.id;
-    });
-    if (fresh) loaded = fresh;
-  }
-
-  return buildView(loaded, me.id, now);
+  return buildView(loaded, who, now);
 }
 
 export async function act(
   codeInput: unknown,
-  auth: Auth,
+  auth: Auth | null,
   action: Action,
 ): Promise<ActionResult> {
   const code = normalizeCode(codeInput);
   let bingo: ActionResult["bingo"];
 
   const loaded = await mutate(code, ({ room }, now): Change | void => {
-    const me = authenticate(room, auth);
+    const who = authenticate(room, auth);
     const phase = phaseOf(room, now);
     const game = room.game;
-    const requireHost = () => {
-      if (room.hostId !== me.id) {
+    const needAdmin = () => {
+      if (who.role !== "admin") {
         throw new RoomError(
           "forbidden",
           "Só quem comanda a sala pode fazer isso.",
@@ -425,27 +447,50 @@ export async function act(
         );
       }
     };
+    const needPlayer = (): Player => {
+      if (who.role !== "player") {
+        throw new RoomError(
+          "forbidden",
+          "Isso é só para quem joga com cartela.",
+          403,
+        );
+      }
+      return who.player;
+    };
 
     switch (action.type) {
       case "settings":
-        requireHost();
+        needAdmin();
         if (phase !== "lobby") {
           throw new RoomError("started", "A rodada já começou.", 409);
         }
         room.mode = action.mode;
+        room.draw = action.draw;
         room.intervalMs = action.intervalMs;
+        room.prize = action.prize;
         return;
 
-      case "start":
-        requireHost();
+      case "start": {
+        needAdmin();
         if (phase !== "lobby") {
           throw new RoomError("started", "A rodada já começou.", 409);
         }
+        if (room.players.length === 0) {
+          throw new RoomError(
+            "empty",
+            "Ninguém entrou na sala ainda. Mande o link para a turma.",
+            409,
+          );
+        }
+        const manual = room.draw === "manual";
         room.game = {
-          startedAt: now + COUNTDOWN_MS,
+          // No clique não há contagem: a rodada abre e espera o primeiro toque.
+          startedAt: manual ? now : now + COUNTDOWN_MS,
           intervalMs: room.intervalMs,
           pausedAt: null,
           ballsAtEnd: null,
+          manualCount: manual ? 0 : null,
+          lastDrawAt: 0,
           sequence: shuffle(
             Array.from({ length: TOTAL_BALLS }, (_, i) => i + 1),
             rand,
@@ -454,17 +499,45 @@ export async function act(
           winner: null,
         };
         return;
+      }
+
+      case "draw":
+        needAdmin();
+        if (!game || game.manualCount === null) {
+          throw new RoomError(
+            "not_manual",
+            "Nesta rodada as bolas saem sozinhas.",
+            409,
+          );
+        }
+        if (game.winner) {
+          throw new RoomError("finished", "A rodada já terminou.", 409);
+        }
+        // Toque duplo (ou dois aparelhos no comando) não tira duas bolas de vez.
+        if (
+          game.manualCount >= TOTAL_BALLS ||
+          now - game.lastDrawAt < MIN_DRAW_GAP_MS
+        ) {
+          return { save: false };
+        }
+        game.manualCount += 1;
+        game.lastDrawAt = now;
+        return;
 
       case "pause":
-        requireHost();
-        if (!game || (phase !== "playing" && phase !== "countdown")) {
+        needAdmin();
+        if (
+          !game ||
+          game.manualCount !== null ||
+          (phase !== "playing" && phase !== "countdown")
+        ) {
           return { save: false };
         }
         game.pausedAt = now;
         return;
 
       case "resume":
-        requireHost();
+        needAdmin();
         if (!game || game.pausedAt === null || phase !== "paused") {
           return { save: false };
         }
@@ -474,6 +547,7 @@ export async function act(
         return;
 
       case "bingo": {
+        const me = needPlayer();
         if (!game) {
           throw new RoomError("not_playing", "A rodada ainda não começou.", 409);
         }
@@ -508,12 +582,20 @@ export async function act(
           balls: count,
         };
         game.ballsAtEnd = count;
+        room.history.push({
+          round: room.round,
+          name: me.name,
+          balls: count,
+          mode: room.mode,
+          prize: room.prize,
+        });
+        if (room.history.length > HISTORY_MAX) room.history.shift();
         bingo = { ok: true, missing: 0 };
         return;
       }
 
       case "restart": {
-        requireHost();
+        needAdmin();
         if (!game) return { save: false };
         room.game = null;
         room.round += 1;
@@ -525,23 +607,31 @@ export async function act(
         return;
       }
 
-      case "leave":
-        room.players = room.players.filter((p) => p.id !== me.id);
-        if (room.players.length === 0) return { remove: true };
-        if (room.hostId === me.id) room.hostId = room.players[0].id;
-        return { drop: [me.id] };
-
       case "kick": {
-        requireHost();
-        if (action.targetId === me.id) return { save: false };
+        needAdmin();
         const before = room.players.length;
         room.players = room.players.filter((p) => p.id !== action.targetId);
         if (room.players.length === before) return { save: false };
         return { drop: [action.targetId] };
       }
+
+      case "close":
+        needAdmin();
+        return { remove: true };
+
+      case "leave": {
+        const me = needPlayer();
+        room.players = room.players.filter((p) => p.id !== me.id);
+        return { drop: [me.id] };
+      }
     }
   });
 
-  if (!loaded || action.type === "leave") return { view: null, bingo };
-  return { view: buildView(loaded, auth.playerId, Date.now()), bingo };
+  if (!loaded || action.type === "leave" || action.type === "close") {
+    return { view: null, bingo };
+  }
+  return {
+    view: buildView(loaded, authenticate(loaded.room, auth), Date.now()),
+    bingo,
+  };
 }

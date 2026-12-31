@@ -21,7 +21,7 @@ export const metadata: Metadata = {
     template: "%s · Bingo",
   },
   description:
-    "Crie uma sala de bingo, mande o link e jogue com a família pelo celular. O sorteio corre sozinho até alguém bater.",
+    "Crie uma sala de bingo, mande o link e jogue com a família: uma pessoa comanda o sorteio, o telão mostra as bolas e cada um marca a cartela no celular.",
 };
 
 export const viewport: Viewport = {
