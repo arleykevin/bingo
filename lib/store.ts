@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { Redis } from "@upstash/redis";
 import { getCache } from "@vercel/functions";
 import { AwsClient } from "aws4fetch";
@@ -15,7 +16,11 @@ export type Stored = {
 };
 
 export interface Store {
-  read(code: string): Promise<Stored | null>;
+  /**
+   * `fresh` pede uma leitura feita agora, direto no armazenamento. Sem isso
+   * a resposta pode ter até meio segundo (veja NearStore).
+   */
+  read(code: string, fresh?: boolean): Promise<Stored | null>;
   create(code: string, data: string): Promise<boolean>;
   write(
     code: string,
@@ -374,14 +379,20 @@ const R2_TIMEOUT_MS = 8000;
 
 /**
  * Bucket do Cloudflare R2, falado pela API compatível com S3. Cada sala é um
- * arquivo pequeno (`salas/CODIGO.json`) e a presença é outro. O R2 aceita
+ * arquivo pequeno na pasta `salas/` e a presença é outro. O R2 aceita
  * "grava só se o arquivo ainda for este" (If-Match) e "cria só se não existir"
  * (If-None-Match), conferidos junto com a gravação: é isso que impede duas
  * pessoas de se atropelarem, em qualquer instância.
+ *
+ * O arquivo da sala guarda as chaves de quem comanda e de quem joga, e a ordem
+ * das bolas. Por isso o nome dele leva um pedaço que só o servidor sabe
+ * calcular: mesmo que alguém ligue o bucket a um endereço público, não dá
+ * para adivinhar o endereço do arquivo a partir do código da sala.
  */
 class R2Backend implements Backend {
   readonly label = "Cloudflare R2";
   private client: AwsClient;
+  private secret: string;
   /** A marca (ETag) da última versão que esta instância viu de cada sala. */
   private etags = new Map<string, { v: number; etag: string }>();
 
@@ -397,14 +408,24 @@ class R2Backend implements Backend {
       region: "auto",
       retries: 2,
     });
+    this.secret = secretAccessKey;
+  }
+
+  /** salas/CODIGO-xxxxxxxx: o final depende da chave secreta do R2. */
+  private name(code: string): string {
+    const mark = createHmac("sha256", this.secret)
+      .update(`bingo-sala:${code}`)
+      .digest("hex")
+      .slice(0, 24);
+    return `salas/${code}-${mark}`;
   }
 
   private roomKey(code: string): string {
-    return `salas/${code}.json`;
+    return `${this.name(code)}.json`;
   }
 
   private presenceKey(code: string): string {
-    return `salas/${code}.presenca.json`;
+    return `${this.name(code)}.presenca.json`;
   }
 
   // Toda resposta é lida até o fim (arrayBuffer/text/json), mesmo quando o
@@ -698,6 +719,8 @@ type Near = {
  * cada pergunta, a instância reaproveita a última leitura por meio segundo e
  * junta os avisos de presença para gravar todos de uma vez. O que esta
  * instância grava ela enxerga na hora; o que outra grava, em até meio segundo.
+ * Por isso quem vai decidir alguma coisa (mudar a sala, recusar alguém) pede
+ * uma leitura nova, com `fresh`.
  */
 class NearStore implements Store {
   private rooms = new Map<string, Near>();
@@ -743,8 +766,14 @@ class NearStore implements Store {
     near.readAt = 0;
   }
 
-  async read(code: string): Promise<Stored | null> {
+  async read(code: string, fresh = false): Promise<Stored | null> {
     const near = this.near(code);
+    if (fresh) {
+      // Só serve uma leitura que comece agora: espera a que já estava a
+      // caminho terminar e pede outra.
+      if (near.loading) await near.loading.catch(() => {});
+      near.readAt = 0;
+    }
     while (Date.now() - near.readAt >= FRESH_MS) {
       if (!near.loading) {
         const epoch = near.epoch;

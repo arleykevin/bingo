@@ -92,11 +92,15 @@ export function useRoom(code: string, session: Session | null) {
   const [offline, setOffline] = useState(false);
   const leftRef = useRef<number | null>(null);
   // Respostas podem chegar fora de ordem: só vale a do pedido mais novo.
-  const order = useRef({ issued: 0, applied: 0 });
+  const order = useRef({ issued: 0, applied: 0, version: 0 });
 
   const accept = useCallback((issued: number, view: RoomView) => {
     if (issued < order.current.applied) return;
+    // Uma consulta pode ser atendida por um servidor que ainda não soube da
+    // última mudança. A tela não volta no tempo: espera a próxima resposta.
+    if (view.version < order.current.version) return;
     order.current.applied = issued;
+    order.current.version = view.version;
     setSnap({ view, receivedAt: Date.now() });
   }, []);
 

@@ -53,6 +53,11 @@ export type RoomView = {
   prize: string;
   /** Relógio do servidor no momento da resposta (ms). */
   now: number;
+  /**
+   * Sobe a cada mudança gravada na sala. Uma resposta com número menor do que
+   * a tela já viu é uma resposta atrasada e deve ser ignorada.
+   */
+  version: number;
   /** Só existe na tela do jogador. */
   you: {
     id: string;

@@ -12,6 +12,11 @@ const NAMES = ["Tia Lúcia", "Vô Zeca", "Bia", "Caio", "Dona Marta", "Rafa", "J
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function api(base) {
+  // Em um site publicado, a consulta pode ser atendida por um servidor que só
+  // fica sabendo do que outro gravou meio segundo depois. O teste confere o
+  // que uma tela vê logo depois de outra mexer, então espera esse tempo.
+  const lag = /\/\/(localhost|127\.0\.0\.1)[:/]/.test(base + "/") ? 0 : 600;
+
   async function call(path, { method = "GET", body, session, heartbeat } = {}) {
     const headers = {};
     if (body) headers["content-type"] = "application/json";
@@ -32,8 +37,10 @@ function api(base) {
     join: (code, name) =>
       call(`/api/rooms/${code}/join`, { method: "POST", body: { name } }),
     // Sem sessão é o telão: só olha.
-    view: (code, session, heartbeat) =>
-      call(`/api/rooms/${code}`, { session, heartbeat }),
+    view: async (code, session, heartbeat) => {
+      if (lag) await sleep(lag);
+      return call(`/api/rooms/${code}`, { session, heartbeat });
+    },
     act: (code, session, action) =>
       call(`/api/rooms/${code}/action`, { method: "POST", body: action, session }),
   };

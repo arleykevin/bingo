@@ -243,8 +243,12 @@ function parseHeartbeat(value: string): number | null {
     : null;
 }
 
-async function load(code: string): Promise<Loaded | null> {
-  const stored = await getStore().read(code);
+/**
+ * Sem `fresh` a leitura pode ter até meio segundo: serve para mostrar a sala.
+ * Para decidir alguma coisa (mudar a sala, recusar alguém), peça `fresh`.
+ */
+async function load(code: string, fresh = false): Promise<Loaded | null> {
+  const stored = await getStore().read(code, fresh);
   if (!stored) return null;
   const room = JSON.parse(stored.data) as Partial<Room>;
   // Sala gravada por uma versão antiga do jogo: trata como se não existisse.
@@ -295,15 +299,37 @@ async function mutateNow(
   change: (loaded: Loaded, now: number) => Change | void,
 ): Promise<Loaded | null> {
   const store = getStore();
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const loaded = await load(code);
-    if (!loaded) throw new RoomError("not_found", "Sala não encontrada.", 404);
-    const result = change(loaded, Date.now()) ?? {};
+  // A primeira tentativa usa a leitura que esta instância já tem (até meio
+  // segundo). Se a mudança for gravada, o armazenamento confere se a sala
+  // ainda era aquela. Só vale ler de novo, na hora, quando a resposta seria
+  // um "não" (regra quebrada, nada a gravar, sala não encontrada) ou quando a
+  // gravação é recusada: assim ninguém é barrado por uma leitura velha.
+  let fresh = false;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const loaded = await load(code, fresh);
+    if (!loaded) {
+      if (fresh) throw new RoomError("not_found", "Sala não encontrada.", 404);
+      fresh = true;
+      continue;
+    }
+
+    let result: Change;
+    try {
+      result = change(loaded, Date.now()) ?? {};
+    } catch (err) {
+      if (fresh || !(err instanceof RoomError)) throw err;
+      fresh = true;
+      continue;
+    }
     if (result.remove) {
       await store.remove(code);
       return null;
     }
-    if (result.save === false) return loaded;
+    if (result.save === false) {
+      if (fresh) return loaded;
+      fresh = true;
+      continue;
+    }
     const saved = await store.write(
       code,
       JSON.stringify(loaded.room),
@@ -311,6 +337,7 @@ async function mutateNow(
       result.drop,
     );
     if (saved) return { ...loaded, version: loaded.version + 1 };
+    fresh = true;
   }
   throw new RoomError(
     "busy",
@@ -341,6 +368,7 @@ function buildView(loaded: Loaded, who: Who, now: number): RoomView {
     intervalMs: room.intervalMs,
     prize: room.prize,
     now,
+    version: loaded.version,
     you: me && {
       id: me.id,
       name: me.name,
@@ -439,12 +467,23 @@ export async function getView(
   heartbeat: string | null,
 ): Promise<RoomView> {
   const code = normalizeCode(codeInput);
-  const loaded = await load(code);
+  // A consulta comum aceita uma leitura de até meio segundo. Antes de dizer
+  // "essa sala não existe" ou "você não está nela", confere com uma leitura
+  // nova: quem acabou de criar ou de entrar pode ter sido atendido por outra
+  // instância, e esta ainda não saberia.
+  let loaded = (await load(code)) ?? (await load(code, true));
   if (!loaded) throw new RoomError("not_found", "Sala não encontrada.", 404);
   const now = Date.now();
   if (!auth) return buildView(loaded, { role: "display" }, now);
 
-  const who = authenticate(loaded.room, auth);
+  let who: Who;
+  try {
+    who = authenticate(loaded.room, auth);
+  } catch {
+    loaded = await load(code, true);
+    if (!loaded) throw new RoomError("not_found", "Sala não encontrada.", 404);
+    who = authenticate(loaded.room, auth);
+  }
   if (who.role === "player" && heartbeat !== null) {
     const left = parseHeartbeat(heartbeat);
     await getStore().touch(code, who.player.id, `${now}|${left ?? "-"}`);

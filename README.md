@@ -70,6 +70,8 @@ O plano gratuito do R2 dá, por mês, 10 GB, 1 milhão de gravações e 10 milh�
 
 As chaves ficam só na Vercel: nunca coloque em arquivo que vai para o GitHub.
 
+O bucket não precisa de endereço público. Deixe desligados o **Public Development URL** (`pub-….r2.dev`) e os **Custom Domains** do bucket: o jogo conversa com o R2 só pelas chaves, e por um endereço público ninguém consegue gravar. O arquivo de cada sala guarda as chaves de quem comanda e a ordem das bolas; por segurança o nome dele termina com um trecho que só o servidor sabe calcular, mas o certo é o bucket ficar fechado.
+
 O R2 não apaga arquivo sozinho. O jogo ignora sala parada há mais de 12 horas e reaproveita o código, mas o arquivo continua lá (são poucos KB). Para limpar de vez, crie no bucket, em **Settings → Object Lifecycle Rules**, uma regra que apague o que estiver na pasta `salas/` depois de 1 dia.
 
 ### Upstash Redis
@@ -78,7 +80,7 @@ No projeto da Vercel, abra **Storage**, escolha **Upstash → Redis**, crie o ba
 
 ### Endereço próprio
 
-Na Vercel, em **Settings → Domains**, adicione o endereço (por exemplo `bingo.seudominio.com.br`). A Vercel mostra o registro de DNS que precisa existir, em geral um CNAME. Se o DNS for do Cloudflare, deixe esse registro como **Somente DNS** (nuvem cinza): com o proxy ligado a Vercel não consegue emitir o certificado e o endereço responde com erro 525.
+Na Vercel, em **Settings → Domains**, adicione o endereço (por exemplo `bingo.seudominio.com.br`). A Vercel mostra o registro de DNS que precisa existir, em geral um CNAME. Se o DNS for do Cloudflare, deixe esse registro como **Somente DNS** (nuvem cinza): com o proxy ligado a Vercel não consegue emitir o certificado e o endereço responde com erro 525. O endereço do site é da Vercel: não ligue esse mesmo endereço ao bucket do R2, senão ele passa a mostrar "Object not found".
 
 ### Testar o R2 ou o Redis no computador
 
@@ -90,7 +92,7 @@ Coloque as mesmas variáveis em um arquivo `.env.local` na pasta do projeto (ele
 - **Atualização por consulta.** Cada tela pergunta o estado da sala a cada 1 ou 2 segundos e logo depois de cada bola (`components/useRoom.ts`). Com a tela bloqueada ela para de perguntar e retoma ao voltar.
 - **Marcação manual, conferência no servidor.** As janelinhas fechadas ficam guardadas no aparelho. Ao apertar BINGO, o servidor confere a cartela contra os números sorteados, sem confiar no aparelho (`lib/rooms.ts`). Se dois apertam juntos, só o primeiro vale.
 - **Quem pode o quê.** Ao criar a sala, o navegador recebe a chave de comando; ao entrar, cada jogador recebe a chave da própria cartela. Só o comando começa, sorteia, pausa, encerra, tira alguém ou fecha a sala; só jogador bate. O telão não tem chave: quem tiver o código consegue assistir.
-- **Armazenamento.** Cada sala é um registro com versão: toda mudança só é gravada se ninguém gravou antes, senão o servidor lê de novo e refaz (`lib/store.ts`). Para gastar pouco, cada instância do servidor reaproveita a última leitura por meio segundo e junta os avisos de "estou online" para gravar de uma vez.
+- **Armazenamento.** Cada sala é um registro com versão: toda mudança só é gravada se ninguém gravou antes, senão o servidor lê de novo e refaz (`lib/store.ts`). Para gastar pouco, cada instância do servidor reaproveita a última leitura por meio segundo e junta os avisos de "estou online" para gravar de uma vez. Quando vai decidir alguma coisa (mudar a sala, recusar alguém), lê de novo na hora; e a tela ignora resposta mais velha do que a que já mostrou.
 - **Sala.** Código de 4 letras, até 60 jogadores. Quem entra com a rodada em andamento assiste e joga na próxima. A sala some quando quem comanda fecha, ou 12 horas depois da última mudança.
 
 ## Onde está cada coisa
