@@ -35,6 +35,12 @@ export interface Store {
 /** O armazenamento aceitou o pedido, mas a sala não ficou guardada. */
 export class StoreUnavailableError extends Error {}
 
+/**
+ * O armazenamento estava ocupado e não fez o que foi pedido. Diferente de uma
+ * falha qualquer, aqui é certo que nada foi gravado: dá para tentar de novo.
+ */
+export class StoreBusyError extends StoreUnavailableError {}
+
 const TTL_SECONDS = 60 * 60 * 12;
 
 /**
@@ -376,6 +382,12 @@ class RuntimeCacheBackend implements Backend {
 type R2Room = { v: number; at: number; data: string; etag: string | null };
 
 const R2_TIMEOUT_MS = 8000;
+/**
+ * O R2 responde 429 quando duas gravações no mesmo arquivo chegam muito
+ * juntas (ele aceita por volta de uma por segundo em cada arquivo). Estas são
+ * as esperas antes de cada nova tentativa.
+ */
+const R2_WAITS_MS = [200, 400, 800, 1200];
 
 /**
  * Bucket do Cloudflare R2, falado pela API compatível com S3. Cada sala é um
@@ -415,7 +427,8 @@ class R2Backend implements Backend {
       secretAccessKey,
       service: "s3",
       region: "auto",
-      retries: 2,
+      // As tentativas são feitas em send(), com esperas mais longas.
+      retries: 0,
     });
     this.secret = secretAccessKey;
   }
@@ -446,25 +459,49 @@ class R2Backend implements Backend {
     body?: string,
     headers: Record<string, string> = {},
   ): Promise<Response> {
-    const res = await this.client.fetch(`${this.base}/${key}`, {
-      method,
-      body,
-      cache: "no-store",
-      signal: AbortSignal.timeout(R2_TIMEOUT_MS),
-      headers:
-        body === undefined
-          ? headers
-          : { "Content-Type": "application/json", ...headers },
-    });
-    if (res.status === 401 || res.status === 403) {
-      const reason = /<Code>([^<]+)<\/Code>/.exec(await res.text())?.[1];
-      throw new StoreUnavailableError(
-        `O Cloudflare R2 recusou o acesso (${reason ?? res.status}). Confira ` +
-          "R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY, e se a chave pode ler e " +
-          "gravar neste bucket.",
-      );
+    // 429 e 503 são o R2 pedindo calma: o pedido não foi atendido, então
+    // repetir é seguro. Falha de rede e os outros 5xx só se repetem em leitura
+    // e apagamento: numa gravação não dá para saber se ela entrou.
+    const repeatable = method === "GET" || method === "DELETE";
+    // Quem espera a resposta é uma tela: melhor dizer "tente de novo" do que
+    // segurar o pedido por muito tempo.
+    const giveUpAt = Date.now() + R2_TIMEOUT_MS;
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt >= R2_WAITS_MS.length || Date.now() >= giveUpAt;
+      let res: Response;
+      try {
+        res = await this.client.fetch(`${this.base}/${key}`, {
+          method,
+          body,
+          cache: "no-store",
+          signal: AbortSignal.timeout(R2_TIMEOUT_MS),
+          headers:
+            body === undefined
+              ? headers
+              : { "Content-Type": "application/json", ...headers },
+        });
+      } catch (err) {
+        if (repeatable && !last) {
+          await sleep(R2_WAITS_MS[attempt] + Math.random() * 120);
+          continue;
+        }
+        const why = err instanceof Error ? err.name : "falha de rede";
+        throw new StoreUnavailableError(`O Cloudflare R2 não respondeu (${why}).`);
+      }
+      if (res.status === 401 || res.status === 403) {
+        const reason = /<Code>([^<]+)<\/Code>/.exec(await res.text())?.[1];
+        throw new StoreUnavailableError(
+          `O Cloudflare R2 recusou o acesso (${reason ?? res.status}). Confira ` +
+            "R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY, e se a chave pode ler e " +
+            "gravar neste bucket.",
+        );
+      }
+      const busy = res.status === 429 || res.status === 503;
+      const again = busy || (repeatable && res.status >= 500);
+      if (!again || last) return res;
+      await res.arrayBuffer();
+      await sleep(R2_WAITS_MS[attempt] + Math.random() * 120);
     }
-    return res;
   }
 
   /**
@@ -487,6 +524,17 @@ class R2Backend implements Backend {
       return this.noBucket();
     }
     const reason = /<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? "";
+    if (res.status === 429 || res.status === 503) {
+      return new StoreBusyError(
+        `O Cloudflare R2 está ocupado (${res.status} ${reason}) ao ${doing}.`,
+      );
+    }
+    if (res.status >= 500) {
+      // Passageiro: quem pediu recebe "tente de novo", não um erro do jogo.
+      return new StoreUnavailableError(
+        `O Cloudflare R2 falhou (${res.status} ${reason}) ao ${doing}.`,
+      );
+    }
     return new Error(`R2: erro ${res.status} ${reason} ao ${doing}.`);
   }
 
@@ -641,9 +689,18 @@ class R2Backend implements Backend {
     if (!saved) return false;
 
     if (dropPresence.length > 0) {
-      const presence = await this.fetchPresence(code);
-      for (const id of dropPresence) delete presence[id];
-      await this.putPresence(code, presence);
+      // A sala já foi gravada. A limpeza da presença é faxina: se falhar, sobra
+      // um aviso de alguém que não está mais na lista, e ninguém olha para ele.
+      try {
+        const presence = await this.fetchPresence(code);
+        for (const id of dropPresence) delete presence[id];
+        await this.putPresence(code, presence);
+      } catch (err) {
+        console.error(
+          "presença não limpa:",
+          err instanceof Error ? err.message : err,
+        );
+      }
     }
     return true;
   }
@@ -874,6 +931,14 @@ class NearStore implements Store {
           presence: { ...near.stored.presence, ...batch },
         };
       }
+    } catch (err) {
+      // "Estou online" é aviso, não regra do jogo: se não deu para gravar
+      // agora, os avisos continuam guardados e vão no próximo lote. A consulta
+      // de quem avisou segue normalmente.
+      console.error(
+        "presença não gravada:",
+        err instanceof Error ? err.message : err,
+      );
     } finally {
       near.flushing = false;
     }

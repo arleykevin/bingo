@@ -13,7 +13,7 @@ import {
   type DrawMode,
   type Mode,
 } from "./bingo";
-import { getStore } from "./store";
+import { getStore, StoreBusyError } from "./store";
 import type {
   Action,
   ActionResult,
@@ -312,7 +312,7 @@ async function mutateNow(
   // vezes seguidas, então insiste por tempo (RETRY_MS), não por contagem.
   let fresh = false;
   const giveUpAt = Date.now() + RETRY_MS;
-  for (let attempt = 0; attempt < 12 || Date.now() < giveUpAt; attempt++) {
+  for (let attempt = 0; attempt < 3 || Date.now() < giveUpAt; attempt++) {
     const loaded = await load(code, fresh);
     if (!loaded) {
       if (fresh) throw new RoomError("not_found", "Sala não encontrada.", 404);
@@ -337,12 +337,19 @@ async function mutateNow(
       fresh = true;
       continue;
     }
-    const saved = await store.write(
-      code,
-      JSON.stringify(loaded.room),
-      loaded.version,
-      result.drop,
-    );
+    let saved: boolean;
+    try {
+      saved = await store.write(
+        code,
+        JSON.stringify(loaded.room),
+        loaded.version,
+        result.drop,
+      );
+    } catch (err) {
+      // Ocupado é "não gravei nada": vale como gravação recusada.
+      if (!(err instanceof StoreBusyError)) throw err;
+      saved = false;
+    }
     if (saved) return { ...loaded, version: loaded.version + 1 };
     fresh = true;
   }
