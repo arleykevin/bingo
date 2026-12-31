@@ -93,4 +93,4 @@ export type ActionResult = {
   bingo?: { ok: boolean; missing: number };
 };
 
-export type ApiErrorBody = { error: string; code: string };
+export type ApiErrorBody = { error: string; code: string; detail?: string };

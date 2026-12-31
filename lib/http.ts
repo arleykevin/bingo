@@ -9,6 +9,26 @@ function json(body: unknown, status: number): Response {
   });
 }
 
+/**
+ * Resumo de um erro inesperado, para quem cuida do site achar a causa sem
+ * abrir o registro do servidor. Endereços e sequências longas (que poderiam
+ * ser uma chave) não saem.
+ */
+function hint(err: unknown): string {
+  const text =
+    err instanceof Error
+      ? `${err.name}: ${err.message} @ ${(err.stack ?? "")
+          .split("\n")
+          .slice(1, 4)
+          .map((line) => /at (?:async )?([\w.$<>]+)/.exec(line)?.[1] ?? "?")
+          .join(" < ")}`
+      : String(err);
+  return text
+    .replace(/https?:\/\/\S+/g, "(endereço)")
+    .replace(/[A-Za-z0-9_-]{20,}/g, "(…)")
+    .slice(0, 220);
+}
+
 /** Executa a operação e traduz erros em respostas que a tela sabe mostrar. */
 export async function respond(fn: () => Promise<unknown>): Promise<Response> {
   try {
@@ -33,6 +53,7 @@ export async function respond(fn: () => Promise<unknown>): Promise<Response> {
       body = {
         error: "Algo deu errado no servidor. Tente de novo.",
         code: "internal",
+        detail: hint(err),
       };
     }
     return json(body, status);
