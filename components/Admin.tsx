@@ -400,7 +400,7 @@ function Control({
 
   return (
     <>
-      <main className="stage stage--match">
+      <main className="stage stage--match stage--command">
         <div className="match__main">
           {winner ? (
             <>

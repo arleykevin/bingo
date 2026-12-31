@@ -90,6 +90,8 @@ const HISTORY_MAX = 30;
 const ONLINE_MS = 15_000;
 const COUNTDOWN_MS = 5_000;
 const MIN_DRAW_GAP_MS = 700;
+/** Por quanto tempo uma mudança insiste quando outra instância grava antes. */
+const RETRY_MS = 15_000;
 // Só consoantes: o código nunca forma uma palavra sem querer.
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
 const CODE_LENGTH = 4;
@@ -304,8 +306,13 @@ async function mutateNow(
   // ainda era aquela. Só vale ler de novo, na hora, quando a resposta seria
   // um "não" (regra quebrada, nada a gravar, sala não encontrada) ou quando a
   // gravação é recusada: assim ninguém é barrado por uma leitura velha.
+  //
+  // Quando duas instâncias disputam a mesma sala, a que perdeu a gravação lê
+  // de novo e reaplica. Com muita gente entrando junto ela pode perder várias
+  // vezes seguidas, então insiste por tempo (RETRY_MS), não por contagem.
   let fresh = false;
-  for (let attempt = 0; attempt < 12; attempt++) {
+  const giveUpAt = Date.now() + RETRY_MS;
+  for (let attempt = 0; attempt < 12 || Date.now() < giveUpAt; attempt++) {
     const loaded = await load(code, fresh);
     if (!loaded) {
       if (fresh) throw new RoomError("not_found", "Sala não encontrada.", 404);
@@ -498,6 +505,8 @@ export async function act(
   action: Action,
 ): Promise<ActionResult> {
   const code = normalizeCode(codeInput);
+  // Hora em que o pedido chegou, antes de esperar a vez na fila da sala.
+  const arrived = Date.now();
   let bingo: ActionResult["bingo"];
 
   const loaded = await mutate(code, ({ room }, now): Change | void => {
@@ -580,14 +589,16 @@ export async function act(
           throw new RoomError("finished", "A rodada já terminou.", 409);
         }
         // Toque duplo (ou dois aparelhos no comando) não tira duas bolas de vez.
+        // Vale a hora em que cada pedido chegou: com a gravação lenta, o
+        // segundo toque esperaria na fila e pareceria um toque novo.
         if (
           game.manualCount >= TOTAL_BALLS ||
-          now - game.lastDrawAt < MIN_DRAW_GAP_MS
+          arrived - game.lastDrawAt < MIN_DRAW_GAP_MS
         ) {
           return { save: false };
         }
         game.manualCount += 1;
-        game.lastDrawAt = now;
+        game.lastDrawAt = arrived;
         return;
 
       case "pause":

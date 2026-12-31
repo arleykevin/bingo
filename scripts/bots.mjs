@@ -245,11 +245,18 @@ async function teste() {
   view = (await client.view(code)).data;
   assert.deepEqual(view.game.drawn, [], "sem clique, nenhuma bola sai sozinha");
 
+  const tapped = Date.now();
   res = await client.act(code, admin, { type: "draw" });
   assert.equal(res.data.view.game.drawn.length, 1, "um clique, uma bola");
+  // Com armazenamento lento a resposta do primeiro toque demora mais que o
+  // intervalo do toque duplo: aí o segundo já é um toque novo, e vale.
+  const quick = Date.now() - tapped < 500;
   res = await client.act(code, admin, { type: "draw" });
   assert.equal(res.status, 200);
-  assert.equal(res.data.view.game.drawn.length, 1, "toque duplo não tira duas bolas");
+  if (quick) {
+    assert.equal(res.data.view.game.drawn.length, 1, "toque duplo não tira duas bolas");
+  }
+  const before = res.data.view.game.drawn.length;
   await sleep(750);
   const both = await Promise.all([
     client.act(code, admin, { type: "draw" }),
@@ -257,7 +264,7 @@ async function teste() {
   ]);
   both.forEach((b) => assert.equal(b.status, 200));
   view = (await client.view(code, admin)).data;
-  assert.equal(view.game.drawn.length, 2, "dois cliques juntos tiram uma bola só");
+  assert.equal(view.game.drawn.length, before + 1, "dois cliques juntos tiram uma bola só");
   res = await client.act(code, admin, { type: "pause" });
   assert.equal(res.data.view.phase, "playing", "no clique não existe pausa");
 

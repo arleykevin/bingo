@@ -30,6 +30,11 @@
   --red-ink: #1f0305;
   --red-text: #a3141a;
 
+  /* Número marcado na cartela. */
+  --green: #14994b;
+  --green-deep: #0c7236;
+  --green-ink: #04210f;
+
   --r-s: 8px;
   --r-m: 14px;
   --r-l: 20px;
@@ -128,10 +133,21 @@ a {
 }
 
 .topbar__room {
+  min-width: 0;
   margin: 0 0 0 auto;
+  overflow: hidden;
   color: var(--blue-200);
   font-size: 0.9375rem;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Em celular estreito a contagem sai do topo: ela já aparece na lista de
+   jogadores, e os botões de som e de sair precisam do lugar. */
+@media (max-width: 26rem) {
+  .topbar__people {
+    display: none;
+  }
 }
 
 .topbar__room strong {
@@ -260,6 +276,33 @@ a {
   text-decoration: underline;
   text-underline-offset: 0.2em;
   cursor: pointer;
+}
+
+/* ------------------------------------------------------ pergunta de sair */
+
+.ask {
+  width: min(22rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 0;
+  border-radius: var(--r-l);
+  background: var(--blue-800);
+  color: #fff;
+  box-shadow: var(--lift);
+}
+
+.ask::backdrop {
+  background: rgb(6 14 56 / 0.72);
+}
+
+.ask__title {
+  margin: 0 0 0.375rem;
+  font: 400 1.5rem/1.15 var(--font-display);
+}
+
+.ask__text {
+  margin: 0 0 1.125rem;
+  color: var(--blue-200);
+  text-wrap: pretty;
 }
 
 /* ---------------------------------------------------------------- botões */
@@ -591,6 +634,36 @@ button.cell {
 .cell[aria-pressed="true"] .cell__num,
 .cell[data-marked="true"] .cell__num {
   color: var(--red-ink);
+}
+
+/* Na cartela do jogo o verde aparece só no número marcado. Com a casa aberta,
+   a pega da janelinha é discreta, da cor da beirada da cartela. (No letreiro
+   do início a janelinha continua vermelha, que é a cor do jogo.) */
+.card .cell__shutter {
+  background: var(--paper-edge);
+  transition:
+    transform 240ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+
+.card .cell__shutter::after {
+  background: #9aa9d8;
+  transition: background-color 160ms var(--ease-out);
+}
+
+.card .cell[aria-pressed="true"] .cell__shutter,
+.card .cell[data-marked="true"] .cell__shutter {
+  background: var(--green);
+}
+
+.card .cell[aria-pressed="true"] .cell__shutter::after,
+.card .cell[data-marked="true"] .cell__shutter::after {
+  background: var(--green-deep);
+}
+
+.card .cell[aria-pressed="true"] .cell__num,
+.card .cell[data-marked="true"] .cell__num {
+  color: var(--green-ink);
 }
 
 .cell[data-shake="a"] .cell__num {
@@ -1495,9 +1568,15 @@ button.cell {
   margin-top: calc(0.5 * var(--u));
 }
 
-@media (min-width: 60rem) and (min-aspect-ratio: 4/3) {
+@media (min-width: 60rem) and (min-aspect-ratio: 4/3),
+  (min-width: 44rem) and (min-height: 30rem) and (min-aspect-ratio: 4/3) {
   .tv {
     --u: min(1.25vw, 2.2222dvh);
+    /* Em tela mais alta que 16:9 (tablet deitado) sobra altura embaixo: a
+       bola da vez cresce para cima dela e o globo cede o lugar ao lado. */
+    --spare: max(0px, calc(100dvh - 45 * var(--u)));
+    --now: min(calc(16.5 * var(--u)), calc(13 * var(--u) + 0.34 * var(--spare)));
+    --globe: calc(25 * var(--u) - var(--now));
     max-width: calc(80 * var(--u));
     height: 100dvh;
     margin: 0 auto;
@@ -1593,21 +1672,53 @@ button.cell {
 
 /* ------------------------------------------------------------ tela larga */
 
-@media (min-width: 60rem) {
+/* Computador e tablet deitado: o sorteio fica numa coluna, o resto na outra. */
+@media (min-width: 60rem),
+  (min-width: 44rem) and (min-height: 30rem) and (orientation: landscape) {
+  :root {
+    /* Largura da coluna do sorteio. O globo e a bola da vez crescem com ela. */
+    --col: clamp(22rem, 44vw, 30rem);
+  }
+
   .stage--match {
     flex-direction: row;
     align-items: flex-start;
-    gap: 3rem;
+    gap: clamp(1.5rem, 4vw, 3rem);
     max-width: 62rem;
     padding-top: 2rem;
-    --globe: 9rem;
-    --now: 7.5rem;
+    --globe: calc(0.3 * var(--col));
+    --now: calc(0.36 * var(--col));
+  }
+
+  /* No comando não tem cartela embaixo do sorteio: a bola da vez toma a
+     coluna, para quem canta os números ler de longe, e o resto da faixa
+     desce para a linha de baixo. */
+  .stage--command {
+    --globe: calc(0.34 * var(--col));
+    --now: min(calc(0.58 * var(--col)), max(9rem, calc(100dvh - 24rem)));
+  }
+
+  .stage--command .strip {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .stage--command .strip__side {
+    flex-basis: 100%;
   }
 
   .match__main {
-    flex: 0 0 26rem;
+    flex: 0 0 var(--col);
     position: sticky;
     top: 2rem;
+  }
+
+  /* Tela baixa (tablet pequeno deitado): a coluna não cabe inteira, então
+     rola junto com a página em vez de ficar presa no alto. */
+  @media (max-height: 40rem) {
+    .match__main {
+      position: static;
+    }
   }
 
   .match__side {
@@ -1615,7 +1726,10 @@ button.cell {
   }
 
   .match__card .card {
-    max-width: max(17.5rem, min(100%, calc(100dvh - 16rem - var(--globe))));
+    max-width: max(
+      17.5rem,
+      min(100%, calc(100dvh - 16rem - max(var(--globe), var(--now))))
+    );
   }
 
   .board__num {
@@ -1635,12 +1749,12 @@ button.cell {
   .dock--match .dock__row > .btn--draw,
   .dock--match .dock__row > .btn--big,
   .dock--match .dock__row > .dock__wait {
-    flex: 0 1 26rem;
+    flex: 0 1 var(--col);
     width: auto;
   }
 
   .dock--match .dock__row > .btn--bingo:not(:last-child) {
-    flex-basis: 21.375rem;
+    flex-basis: calc(var(--col) - 4.625rem);
   }
 }
 

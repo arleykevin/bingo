@@ -4,7 +4,14 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   ApiError,
   CODE_PATTERN,
@@ -21,6 +28,51 @@ import { Match } from "./Match";
 import { BadCode, Notice, cleanCode } from "./Notice";
 import { TopBar } from "./TopBar";
 import { errorText, useAwake, useRoom, useScrollTopOn } from "./useRoom";
+
+/** Pergunta antes de sair: um toque sem querer não joga a cartela fora. */
+function LeaveDialog({
+  open,
+  onStay,
+  onLeave,
+}: {
+  open: boolean;
+  onStay: () => void;
+  onLeave: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  return (
+    <dialog
+      ref={ref}
+      className="ask"
+      aria-labelledby="sair-titulo"
+      onClose={onStay}
+    >
+      <h2 className="ask__title" id="sair-titulo">
+        Sair da sala?
+      </h2>
+      <p className="ask__text">
+        Esta cartela deixa de valer. Para voltar, é só entrar de novo com o
+        código da sala.
+      </p>
+      <div className="stack">
+        <button type="button" className="btn btn--paper" onClick={onLeave}>
+          Sair da sala
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onStay}>
+          Continuar na sala
+        </button>
+      </div>
+    </dialog>
+  );
+}
 
 function JoinForm({ code }: { code: string }) {
   const savedName = useStored(KEYS.name);
@@ -99,6 +151,8 @@ function Table({
   const { snap, fatal, offline, send, reportLeft } = useRoom(code, session);
   useAwake();
   useScrollTopOn(snap?.view);
+  const [asking, setAsking] = useState(false);
+  const ask = useCallback(() => setAsking(true), []);
 
   const leave = useCallback(async () => {
     try {
@@ -161,21 +215,26 @@ function Table({
 
   return (
     <div className="app">
-      <TopBar code={code} people={view.players.length} />
+      <TopBar code={code} people={view.players.length} onLeave={ask} />
+      <LeaveDialog
+        open={asking}
+        onStay={() => setAsking(false)}
+        onLeave={leave}
+      />
       {offline && (
         <p className="banner" role="status">
           Sem conexão. Tentando de novo…
         </p>
       )}
       {view.phase === "lobby" ? (
-        <Lobby view={view} you={view.you} onLeave={leave} />
+        <Lobby view={view} you={view.you} onLeave={ask} />
       ) : (
         <Match
           key={view.round}
           snap={snap}
           you={view.you}
           send={send}
-          onLeave={leave}
+          onLeave={ask}
           reportLeft={reportLeft}
         />
       )}

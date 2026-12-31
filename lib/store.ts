@@ -389,6 +389,15 @@ const R2_TIMEOUT_MS = 8000;
  * calcular: mesmo que alguém ligue o bucket a um endereço público, não dá
  * para adivinhar o endereço do arquivo a partir do código da sala.
  */
+/**
+ * O R2 devolve a leitura comprimida, e nela a etiqueta do arquivo vem marcada
+ * como "fraca" (W/"..."). Na gravação com If-Match ele só aceita a forma forte:
+ * com o W/ na frente, recusa sempre (412), mesmo sem ninguém ter mexido.
+ */
+function strongEtag(etag: string | null): string | null {
+  return etag ? etag.replace(/^W\//, "") : null;
+}
+
 class R2Backend implements Backend {
   readonly label = "Cloudflare R2";
   private client: AwsClient;
@@ -494,7 +503,7 @@ class R2Backend implements Backend {
       return null;
     }
     if (!res.ok) throw await this.unexpected(res, "ler a sala");
-    const etag = res.headers.get("etag");
+    const etag = strongEtag(res.headers.get("etag"));
     try {
       const { v, at, data } = (await res.json()) as Partial<R2Room>;
       if (
@@ -535,7 +544,7 @@ class R2Backend implements Backend {
     }
     if (!res.ok) throw await this.unexpected(res, "gravar a sala");
     await res.arrayBuffer();
-    this.remember(code, v, res.headers.get("etag"));
+    this.remember(code, v, strongEtag(res.headers.get("etag")));
     return true;
   }
 

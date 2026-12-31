@@ -184,7 +184,12 @@ function draw(ctx: CanvasRenderingContext2D, sim: Sim, colors: Palette) {
   ctx.lineTo(CX + R - 8, 116);
   ctx.stroke();
   ctx.beginPath();
-  ctx.roundRect(CX - R - 4, 113, R * 2 + 8, 10, 5);
+  // Navegador antigo não tem roundRect: a base sai de cantos retos.
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(CX - R - 4, 113, R * 2 + 8, 10, 5);
+  } else {
+    ctx.rect(CX - R - 4, 113, R * 2 + 8, 10);
+  }
   ctx.fill();
 
   // Fundo escuro da gaiola, para as bolinhas brancas aparecerem.
@@ -300,7 +305,9 @@ export function Globe({
     if (!canvas || !ctx) return;
     const sim = simRef.current;
     const colors = readPalette(canvas);
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Aparelho com "reduzir animações" ligado: o globo continua girando, que é
+    // o que mostra que o sorteio está valendo, mas devagar e sem arrancadas.
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const fit = () => {
       const size = canvas.clientWidth;
@@ -312,26 +319,6 @@ export function Globe({
       }
       ctx.setTransform(pixels / BOX, 0, 0, pixels / BOX, 0, 0);
     };
-    const paint = () => {
-      fit();
-      draw(ctx, sim, colors);
-    };
-
-    if (still) {
-      // Sem animação: as bolinhas assentam fora da tela e o globo fica parado.
-      sim.wake = () => {
-        for (let i = 0; i < 360; i++) step(sim, 0, STEP);
-        paint();
-      };
-      sim.wake();
-      const observer = new ResizeObserver(paint);
-      observer.observe(canvas);
-      return () => {
-        observer.disconnect();
-        sim.wake = () => {};
-      };
-    }
-
     let frame = 0;
     let last = 0;
     let carry = 0;
@@ -343,7 +330,7 @@ export function Globe({
 
       // Perto da hora da bola o globo acelera; depois dela, acalma.
       let rush = 0;
-      if (sim.running) {
+      if (sim.running && !calm) {
         const clock = Date.now();
         if (sim.nextAt !== null) {
           const left = sim.nextAt - clock;
@@ -353,8 +340,8 @@ export function Globe({
           rush = Math.max(rush, Math.min(1, (sim.burstUntil - clock) / 500));
         }
       }
-      const energy = sim.running ? 0.5 + rush * 1.1 : 0;
-      const targetOmega = sim.running ? 1.15 + rush * 4.2 : 0;
+      const energy = sim.running ? (calm ? 0.3 : 0.5 + rush * 1.1) : 0;
+      const targetOmega = sim.running ? (calm ? 0.55 : 1.15 + rush * 4.2) : 0;
       sim.omega += (targetOmega - sim.omega) * Math.min(1, elapsed * 4);
       sim.theta = (sim.theta + sim.omega * elapsed) % (Math.PI * 2);
 

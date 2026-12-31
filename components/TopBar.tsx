@@ -40,11 +40,14 @@ export function TopBar({
   code,
   people,
   tag,
+  onLeave,
 }: {
   code?: string;
   people?: number;
   /** Marca a tela de quem comanda. */
   tag?: string;
+  /** Mostra o botão de sair da sala (tela de quem joga). */
+  onLeave?: () => void;
 }) {
   return (
     <header className="topbar">
@@ -56,7 +59,7 @@ export function TopBar({
         <p className="topbar__room">
           Sala <strong>{code}</strong>
           {people !== undefined && (
-            <span>
+            <span className="topbar__people">
               {" · "}
               {people} {people === 1 ? "pessoa" : "pessoas"}
             </span>
@@ -64,6 +67,17 @@ export function TopBar({
         </p>
       )}
       {code && <SoundToggle />}
+      {onLeave && (
+        <button
+          type="button"
+          className="iconbtn"
+          aria-label="Sair da sala"
+          title="Sair da sala"
+          onClick={onLeave}
+        >
+          <Icon name="leave" />
+        </button>
+      )}
     </header>
   );
 }
