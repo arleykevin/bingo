@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Next.js (App Router) publicado na Vercel, com as salas guardadas em Redis da Upstash (instalado pelo Marketplace da Vercel). Confirmado pelo usuário em 31/12/2026. Em desenvolvimento local, sem as chaves do Redis, as salas ficam em memória.
+Next.js (App Router) publicado na Vercel. As salas ficam em um bucket do Cloudflare R2, escolhido pelo usuário em 31/12/2026 no lugar do Redis da Upstash, para não precisar de banco de dados. O Redis continua aceito, e sem nada configurado o site usa o cache da própria Vercel, de forma provisória. Em desenvolvimento local, sem chave nenhuma, as salas ficam em memória.
 
 ## Users
 
@@ -34,7 +34,7 @@ Um bingo online por salas, com três telas: comando, telão e cartela. Alguém c
 - Quem criou a sala só comanda: escolhe regras e prêmio, começa, sorteia, pausa, encerra e abre nova rodada. Não tem cartela (confirmado); para jogar, entra como jogador em outro aparelho ou aba.
 - O telão mostra a bola da vez, os 75 números, os jogadores com quanto falta, o prêmio da rodada e os ganhadores das rodadas (confirmado). Não tem QR code.
 - O prêmio é um texto livre digitado por quem comanda; o jogo não lida com dinheiro.
-- Na Vercel não há servidor permanente: o estado da sala fica no Redis e o celular consulta o servidor a cada bola.
+- Na Vercel não há servidor permanente: o estado da sala fica no armazenamento (R2, Redis ou cache) e o celular consulta o servidor a cada bola.
 - Nome do jogo: "Bingo" (decidido).
 - Não decidido: tamanho máximo esperado de uma sala.
 

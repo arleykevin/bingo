@@ -259,11 +259,38 @@ async function load(code: string): Promise<Loaded | null> {
 
 type Change = { save?: boolean; drop?: string[]; remove?: boolean };
 
+const turns = new Map<string, Promise<void>>();
+
+/**
+ * Dentro desta instância, uma mudança por vez em cada sala. Sem a fila, dez
+ * pessoas entrando juntas disputariam a mesma gravação e várias teriam de
+ * tentar de novo. Entre instâncias diferentes, quem decide é o armazenamento.
+ */
+function inTurn<T>(code: string, job: () => Promise<T>): Promise<T> {
+  const result = (turns.get(code) ?? Promise.resolve()).then(job);
+  const tail = result.then(
+    () => {},
+    () => {},
+  );
+  turns.set(code, tail);
+  void tail.then(() => {
+    if (turns.get(code) === tail) turns.delete(code);
+  });
+  return result;
+}
+
 /**
  * Lê a sala, aplica a mudança e grava só se ninguém gravou no meio.
  * Se alguém gravou, lê de novo e reaplica.
  */
-async function mutate(
+function mutate(
+  code: string,
+  change: (loaded: Loaded, now: number) => Change | void,
+): Promise<Loaded | null> {
+  return inTurn(code, () => mutateNow(code, change));
+}
+
+async function mutateNow(
   code: string,
   change: (loaded: Loaded, now: number) => Change | void,
 ): Promise<Loaded | null> {

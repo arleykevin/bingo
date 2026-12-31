@@ -1,5 +1,5 @@
 import { RoomError, type Auth } from "./rooms";
-import { StoreNotConfiguredError } from "./store";
+import { StoreUnavailableError } from "./store";
 import type { ApiErrorBody } from "./types";
 
 function json(body: unknown, status: number): Response {
@@ -19,11 +19,13 @@ export async function respond(fn: () => Promise<unknown>): Promise<Response> {
     if (err instanceof RoomError) {
       body = { error: err.message, code: err.code };
       status = err.status;
-    } else if (err instanceof StoreNotConfiguredError) {
+    } else if (err instanceof StoreUnavailableError) {
+      // O motivo técnico fica no registro do servidor, para quem cuida do site.
+      console.error(err.message);
       body = {
         error:
-          "O banco de dados do jogo ainda não foi configurado. Adicione o Upstash Redis ao projeto na Vercel.",
-        code: "store_not_configured",
+          "O jogo não conseguiu guardar a sala agora. Tente de novo em um instante.",
+        code: "store_unavailable",
       };
       status = 503;
     } else {
